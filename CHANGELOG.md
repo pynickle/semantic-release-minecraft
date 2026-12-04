@@ -1,3 +1,13 @@
+## [2.4.4](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.3...v2.4.4) (2026-12-04)
+
+### 🐛 Bug Fixes
+
+* identify CurseForge uploads to Cloudflare ([4bfe585](https://github.com/pynickle/semantic-release-minecraft/commit/4bfe585f61df952ac2f8b7feb7810650c3bae21c))
+
+### 📚 Documentation
+
+* document the CurseForge Core API key [skip ci] ([8bc69a6](https://github.com/pynickle/semantic-release-minecraft/commit/8bc69a63109914762f65baa0cf379d9fa689a1c2))
+
 ## [2.4.3](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.2...v2.4.3) (2026-12-04)
 
 ### 🐛 Bug Fixes
