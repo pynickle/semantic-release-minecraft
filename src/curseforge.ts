@@ -7,6 +7,9 @@ import lodash from 'lodash';
 import type { PublishContext } from 'semantic-release';
 
 import { DependencyTypeMap } from './definitions/curseforge.js';
+
+const CURSEFORGE_UPLOAD_URL = 'https://minecraft.curseforge.com';
+const CURSEFORGE_USER_AGENT = 'semantic-release-minecraft';
 import type {
   CurseForgeRelationConfig,
   PluginConfig,
@@ -163,11 +166,13 @@ async function uploadCurseForgeFile(options: CurseForgeUploadOptions): Promise<n
   form.append('metadata', JSON.stringify(uploadMetadata));
 
   const response = await axios.post<CurseForgeUploadResponse>(
-    `https://minecraft.curseforge.com/api/projects/${projectId}/upload-file`,
+    `${CURSEFORGE_UPLOAD_URL}/api/projects/${projectId}/upload-file`,
     form,
     {
       headers: {
         ...form.getHeaders(),
+        // Cloudflare blocks the default axios user agent on this host.
+        'User-Agent': CURSEFORGE_USER_AGENT,
         'X-API-TOKEN': apiKey,
       },
     }
