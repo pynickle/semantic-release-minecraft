@@ -20,8 +20,16 @@ export async function verifyConditions(
 ): Promise<void> {
   const { env } = context;
 
-  if (env.CURSEFORGE_TOKEN && !pluginConfig.curseforge?.project_id) {
-    throw new Error('CurseForge project ID is required');
+  if (env.CURSEFORGE_TOKEN || env.CURSEFORGE_API_KEY) {
+    if (!pluginConfig.curseforge?.project_id) {
+      throw new Error('CurseForge project ID is required');
+    }
+    if (!env.CURSEFORGE_API_KEY) {
+      throw new Error('CURSEFORGE_API_KEY is required');
+    }
+    if (!env.CURSEFORGE_TOKEN) {
+      throw new Error('CURSEFORGE_TOKEN is required');
+    }
   }
 
   if (env.MODRINTH_TOKEN && !pluginConfig.modrinth?.project_id) {
@@ -32,12 +40,11 @@ export async function verifyConditions(
 export async function prepare(pluginConfig: PluginConfig, context: PrepareContext): Promise<void> {
   const { env, logger } = context;
 
-  if (env.CURSEFORGE_TOKEN) {
-    const apiToken = env.CURSEFORGE_TOKEN;
+  if (env.CURSEFORGE_API_KEY) {
     logger.log('Fetching CurseForge game versions and types...');
 
     curseforgeGameVersionsIdsPerStrategy = await getCurseForgeGameVersionIds(
-      apiToken,
+      env.CURSEFORGE_API_KEY,
       pluginConfig,
       context
     );

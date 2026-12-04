@@ -34,26 +34,22 @@ If you don't want to read through the lengthy configuration introduction below, 
 For Modrinth and CurseForge API token configuration, you can set them via environment variables in tools like GitHub Actions:
 
 ```yaml
+CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
 CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
 MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
 ```
 
-Remember to configure the repository secrets in the repository settings.
+CurseForge needs both secrets:
 
-Below are the links to obtain API tokens for CurseForge and Modrinth:
+- [`CURSEFORGE_API_KEY`](https://console.curseforge.com/?#/api-keys) looks up game versions.
+- [`CURSEFORGE_TOKEN`](https://www.curseforge.com/account/api-tokens) uploads files.
 
-[CurseForge Core API](https://console.curseforge.com/)
-
-`CURSEFORGE_TOKEN` is a Core API key from the [CurseForge for Studios console](https://console.curseforge.com/). During prepare, the plugin sends it as the `x-api-key` header to `https://api.curseforge.com` to resolve game version, loader, Java, and environment IDs. The file upload sends the same token.
-
-> Once obtained, your Modrinth API token can only be viewed once. Please ensure you save your API token securely.
-
-[Modrinth](https://modrinth.com/settings/pats)
+[`MODRINTH_TOKEN`](https://modrinth.com/settings/pats) is shown only once. Save it when you create it.
 
 ### 🌍 Global Configuration
 
 | Field               | Type                             | Description                                                                        | Default                                                                                         | Example                                              |
-|---------------------|----------------------------------|------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------|------------------------------------------------------|
+| ------------------- | -------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | `release_type`      | `'alpha' \| 'beta' \| 'release'` | Release type                                                                       | `'release'`                                                                                     | `'beta'`                                             |
 | `game_versions`     | `string \| string[]`             | Minecraft game versions                                                            | `[]`                                                                                            | `['1.20.1', '1.21.1']`                               |
 | `mod_loaders`       | `string \| string[]`             | Mod loaders                                                                        | `[]`                                                                                            | `['fabric', 'forge']`                                |
@@ -66,22 +62,23 @@ Below are the links to obtain API tokens for CurseForge and Modrinth:
 #### 🕸️ Global Dependencies Sub-Configuration
 
 | Field                   | Type                                                       | Description                            | Default | Example      |
-|-------------------------|------------------------------------------------------------|----------------------------------------|---------|--------------|
+| ----------------------- | ---------------------------------------------------------- | -------------------------------------- | ------- | ------------ |
 | `slug`                  | `string`                                                   | Project Slug of dependency (required). | -       | `'yacl'`     |
 | `curseforge_project_id` | `string`                                                   | CurseForge Project ID of dependency.   | -       | ~~~          |
 | `modrinth_project_id`   | `string`                                                   | Modrinth Project ID of dependency.     | -       | ~~~          |
 | `type`                  | `'required' \| 'optional' \| 'incompatible' \| 'embedded'` | Dependency type (required).            | -       | `'embedded'` |
 
-
 ### ⚙️ Strategy (Template) Configuration
 
 When using a strategy list, each strategy will be executed once. Values within the strategy will be embedded into most strings using Lodash's template function. For example, if you use a strategy like this:
+
 ```json
 {
-    "loader": "fabric",
-    "name": "Fabric"
+  "loader": "fabric",
+  "name": "Fabric"
 }
 ```
+
 You can use it in display_name like this: `‘[${ name } 1.21.1] ${ nextRelease.version }’`.
 
 Here, `name` is defined as specified in your strategy.
@@ -95,7 +92,7 @@ Therefore, the above string will be replaced at runtime with something like: `[F
 Configure under the `curseforge` object. Requires `project_id` to enable.
 
 | Field                          | Type                             | Description                                                 | Default             | Example                           |
-|--------------------------------|----------------------------------|-------------------------------------------------------------|---------------------|-----------------------------------|
+| ------------------------------ | -------------------------------- | ----------------------------------------------------------- | ------------------- | --------------------------------- |
 | `project_id`                   | `string`                         | CurseForge project ID (required). Get from project website. | -                   | `'1250626'`                       |
 | `game_versions`                | `string \| string[]`             | CurseForge-specific game versions.                          | Global              | `['1.21.9', '1.21.10']`           |
 | `java_versions`                | `number \| number[]`             | Supported Java versions.                                    | `[]`                | `21`                              |
@@ -114,7 +111,7 @@ Configure under the `curseforge` object. Requires `project_id` to enable.
 #### 🧩 CurseForge Dependencies Sub-Configuration
 
 | Field             | Type                                                                                            | Description                    | Default | Example                |
-|-------------------|-------------------------------------------------------------------------------------------------|--------------------------------|---------|------------------------|
+| ----------------- | ----------------------------------------------------------------------------------------------- | ------------------------------ | ------- | ---------------------- |
 | `slug`            | `string`                                                                                        | Slug of dependency (required). | -       | `'architectury-api'`   |
 | `project_id`      | `string`                                                                                        | Project ID of dependency.      | -       | `'419699'`             |
 | `dependency_type` | `'embeddedLibrary' \| 'incompatible' \| 'optionalDependency' \| 'requiredDependency' \| 'tool'` | Dependency type (required).    | -       | `'requiredDependency'` |
@@ -124,7 +121,7 @@ Configure under the `curseforge` object. Requires `project_id` to enable.
 Configure under the `modrinth` object. Requires `project_id` to enable.
 
 | Field               | Type                                                                          | Description                                                | Default               | Example                  |
-|---------------------|-------------------------------------------------------------------------------|------------------------------------------------------------|-----------------------|--------------------------|
+| ------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------- | --------------------- | ------------------------ |
 | `project_id`        | `string`                                                                      | Modrinth project ID (required). Copy from project website. | -                     | `'uWsLN21d'`             |
 | `version_number`    | `string`                                                                      | Custom version number.                                     | `nextRelease.version` | `'1.0.0+fabric'`         |
 | `display_name`      | `string`                                                                      | Modrinth-specific display name.                            | Global                | `'3.14.1_Fabric_1.21.1'` |
@@ -145,7 +142,7 @@ for supported `ModrinthEnvironment` values.
 #### 🔗 Modrinth Dependencies Sub-Configuration
 
 | Field             | Type                                                       | Description                                                                           | Default | Example      |
-|-------------------|------------------------------------------------------------|---------------------------------------------------------------------------------------|---------|--------------|
+| ----------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------- | ------------ |
 | `version_id`      | `string`                                                   | Specific version ID of dependency.                                                    | -       | `'e0mxOOIE'` |
 | `project_id`      | `string`                                                   | Project ID of dependency.                                                             | -       | `'mOgUt4GM'` |
 | `file_name`       | `string`                                                   | File name of the dependency, mainly for displaying external dependencies in modpacks. | -       | ~~~          |
@@ -158,6 +155,7 @@ The following is an example configuration for an Architectury project, demonstra
 If you'd like a more detailed, comprehensive reference, you can find it in my project [Better Client](https://github.com/pynickle/Better-Client).
 
 Some quick tips to help you grasp things faster:
+
 - Each strategy runs once.
 - Values within strategies and [context](https://github.com/semantic-release/semantic-release/blob/master/docs/developer-guide/plugin.md#context) can be embedded in strings.
 

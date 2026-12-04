@@ -18,7 +18,7 @@ describe('condition verification', () => {
 
   test('requires project configuration for each enabled platform', async () => {
     const curseForgeContext = {
-      env: { CURSEFORGE_TOKEN: 'token' },
+      env: { CURSEFORGE_TOKEN: 'token', CURSEFORGE_API_KEY: 'key' },
     } as unknown as VerifyConditionsContext;
     const modrinthContext = {
       env: { MODRINTH_TOKEN: 'token' },
@@ -30,5 +30,23 @@ describe('condition verification', () => {
     await expect(verifyConditions(baseConfig, modrinthContext)).rejects.toThrow(
       'Modrinth project ID is required'
     );
+  });
+
+  test('requires both CurseForge secrets', async () => {
+    const pluginConfig: PluginConfig = {
+      ...baseConfig,
+      curseforge: { project_id: '1297244' },
+    };
+
+    await expect(
+      verifyConditions(pluginConfig, {
+        env: { CURSEFORGE_TOKEN: 'token' },
+      } as unknown as VerifyConditionsContext)
+    ).rejects.toThrow('CURSEFORGE_API_KEY is required');
+    await expect(
+      verifyConditions(pluginConfig, {
+        env: { CURSEFORGE_API_KEY: 'key' },
+      } as unknown as VerifyConditionsContext)
+    ).rejects.toThrow('CURSEFORGE_TOKEN is required');
   });
 });
