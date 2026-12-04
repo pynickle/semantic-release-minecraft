@@ -30,21 +30,21 @@
     "@semantic-release/git": "^11.0.1",
     "@semantic-release/npm": "^13.2.0",
     "@semantic-release/release-notes-generator": "^14.1.1",
-    "@types/lodash": "^4.17.26",
-    "@types/node": "^26.6.5",
+    "@types/lodash": "^4.17.28",
+    "@types/node": "^26.6.11",
     "conventional-changelog-conventionalcommits": "^9.3.1",
-    "oxfmt": "^0.72.0",
-    "oxlint": "^1.87.0",
-    "semantic-release": "^25.0.9",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "semantic-release": "^26.0.1",
     "typescript": "^7.0.2"
   },
   "peerDependencies": {
     "semantic-release": ">=18.0.0"
   },
   "dependencies": {
-    "axios": "^1.20.0",
+    "axios": "^1.22.0",
     "form-data": "^4.0.6",
-    "glob": "^13.0.6",
+    "glob": "^15.0.0",
     "lodash": "^4.18.1"
   }
 }

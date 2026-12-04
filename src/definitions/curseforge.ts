@@ -1,9 +1,7 @@
 export interface CurseForgeGameVersion {
   id: number;
-  gameVersionTypeID: number;
   name: string;
   slug: string;
-  url: string;
 }
 
 export interface CurseForgeGameVersionType {

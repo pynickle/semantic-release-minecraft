@@ -3,10 +3,7 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import axios from 'axios';
 import type { PrepareContext } from 'semantic-release';
 
-import type {
-  CurseForgeGameVersion,
-  CurseForgeGameVersionType,
-} from '../src/definitions/curseforge.js';
+import type { CurseForgeGameVersionType } from '../src/definitions/curseforge.js';
 import type { PluginConfig } from '../src/definitions/plugin-config.js';
 import { getCurseForgeGameVersionIds } from '../src/prepare.js';
 
@@ -16,15 +13,25 @@ const types: CurseForgeGameVersionType[] = [
   { id: 4, name: 'Java', slug: 'java' },
   { id: 5, name: 'Add-on', slug: 'addon' },
   { id: 6, name: 'Environment', slug: 'environment' },
+  { id: 7, name: 'Server Side', slug: 'server-side' },
+  { id: 99, name: 'Fabric', slug: 'fabric' },
 ];
 
-const versions: CurseForgeGameVersion[] = [
-  { id: 20, gameVersionTypeID: 2, name: '1.21.4', slug: '1-21-4', url: '' },
-  { id: 30, gameVersionTypeID: 3, name: 'Fabric', slug: 'fabric', url: '' },
-  { id: 40, gameVersionTypeID: 4, name: 'Java 21', slug: 'java-21', url: '' },
-  { id: 10, gameVersionTypeID: 1, name: 'Paper', slug: 'paper', url: '' },
-  { id: 50, gameVersionTypeID: 5, name: 'Bedrock', slug: 'bedrock', url: '' },
-  { id: 60, gameVersionTypeID: 6, name: 'Server', slug: 'server', url: '' },
+const versionGroups = [
+  { type: 99, versions: [{ id: 999, slug: 'fabric', name: 'Fabric' }] },
+  {
+    type: 1,
+    versions: [
+      { id: 12738, slug: '1-21-4', name: '1.21.4' },
+      { id: 10, slug: 'paper', name: 'Paper' },
+    ],
+  },
+  { type: 2, versions: [{ id: 20, slug: '1-21-4', name: '1.21.4' }] },
+  { type: 3, versions: [{ id: 30, slug: 'fabric', name: 'Fabric' }] },
+  { type: 4, versions: [{ id: 40, slug: 'java-21', name: 'Java 21' }] },
+  { type: 5, versions: [{ id: 50, slug: 'bedrock', name: 'Bedrock' }] },
+  { type: 7, versions: [{ id: 70, slug: 'server', name: 'Server' }] },
+  { type: 6, versions: [{ id: 60, slug: 'server', name: 'Server' }] },
 ];
 
 describe('CurseForge game version preparation', () => {
@@ -33,7 +40,9 @@ describe('CurseForge game version preparation', () => {
   afterEach(() => axiosGet.mockReset());
 
   test('categorizes API versions and preserves configured output order per strategy', async () => {
-    axiosGet.mockResolvedValueOnce({ data: versions }).mockResolvedValueOnce({ data: [...types] });
+    axiosGet
+      .mockResolvedValueOnce({ data: { data: versionGroups } })
+      .mockResolvedValueOnce({ data: { data: [...types] } });
     const pluginConfig: PluginConfig = {
       primary_file_glob: '*.jar',
       game_versions: ['1.21.4'],
@@ -52,11 +61,15 @@ describe('CurseForge game version preparation', () => {
     await expect(getCurseForgeGameVersionIds('api-token', pluginConfig, context)).resolves.toEqual([
       [20, 30, 40, 10, 50, 60],
     ]);
-    expect(axiosGet).toHaveBeenNthCalledWith(1, expect.stringContaining('/versions'), {
-      headers: { 'X-Api-Token': 'api-token' },
-    });
-    expect(axiosGet).toHaveBeenNthCalledWith(2, expect.stringContaining('/version-types'), {
-      headers: { 'X-Api-Token': 'api-token' },
-    });
+    expect(axiosGet).toHaveBeenNthCalledWith(
+      1,
+      'https://api.curseforge.com/v2/games/432/versions',
+      { headers: { 'x-api-key': 'api-token' } }
+    );
+    expect(axiosGet).toHaveBeenNthCalledWith(
+      2,
+      'https://api.curseforge.com/v1/games/432/version-types',
+      { headers: { 'x-api-key': 'api-token' } }
+    );
   });
 });

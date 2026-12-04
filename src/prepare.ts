@@ -11,7 +11,8 @@ import type { CurseForgeConfig, PluginConfig, Strategy } from './definitions/plu
 import { createTemplateContext, resolveAndRenderTemplates } from './utils/template-utils.js';
 import { getStrategies, toArray } from './utils/utils.js';
 
-const CURSEFORGE_API_URL = 'https://minecraft.curseforge.com/api/game';
+const CURSEFORGE_API_URL = 'https://api.curseforge.com';
+const MINECRAFT_GAME_ID = 432;
 
 const GAME_VERSION_TYPE_PREFIXES = {
   game_versions: 'minecraft',
@@ -22,9 +23,18 @@ const GAME_VERSION_TYPE_PREFIXES = {
   environments: 'environment',
 } as const satisfies Record<keyof CurseForgeGameVersionMap, string>;
 
-interface CurseForgeGameVersionInfo {
+interface CurseForgeGameVersionGroup {
+  type: number;
   versions: CurseForgeGameVersion[];
+}
+
+interface CurseForgeGameVersionInfo {
+  groups: CurseForgeGameVersionGroup[];
   types: CurseForgeGameVersionType[];
+}
+
+interface CurseForgeCoreListResponse<T> {
+  data: T;
 }
 
 interface GameVersionSelection {
@@ -92,31 +102,31 @@ export async function getCurseForgeGameVersionIds(
  * Create a CurseForge game version map by categorizing game versions based on their type names.
  */
 async function createCurseForgeGameVersionMap(apiToken: string): Promise<CurseForgeGameVersionMap> {
-  const { versions, types } = await fetchCurseForgeGameVersionInfo(apiToken);
+  const { groups, types } = await fetchCurseForgeGameVersionInfo(apiToken);
   return {
     game_versions: filterGameVersionsByTypeName(
-      versions,
+      groups,
       types,
       GAME_VERSION_TYPE_PREFIXES.game_versions
     ),
     game_versions_for_plugins: filterGameVersionsByTypeName(
-      versions,
+      groups,
       types,
       GAME_VERSION_TYPE_PREFIXES.game_versions_for_plugins
     ),
     game_versions_for_addons: filterGameVersionsByTypeName(
-      versions,
+      groups,
       types,
       GAME_VERSION_TYPE_PREFIXES.game_versions_for_addons
     ),
-    loaders: filterGameVersionsByTypeName(versions, types, GAME_VERSION_TYPE_PREFIXES.loaders),
+    loaders: filterGameVersionsByTypeName(groups, types, GAME_VERSION_TYPE_PREFIXES.loaders),
     java_versions: filterGameVersionsByTypeName(
-      versions,
+      groups,
       types,
       GAME_VERSION_TYPE_PREFIXES.java_versions
     ),
     environments: filterGameVersionsByTypeName(
-      versions,
+      groups,
       types,
       GAME_VERSION_TYPE_PREFIXES.environments
     ),
@@ -124,31 +134,28 @@ async function createCurseForgeGameVersionMap(apiToken: string): Promise<CurseFo
 }
 
 /**
- * Fetch CurseForge game version and version type information.
+ * Fetch CurseForge game versions and version types from the Core API.
+ * Each version id is the id the upload API expects in `gameVersions`.
  */
 async function fetchCurseForgeGameVersionInfo(
   apiToken: string
 ): Promise<CurseForgeGameVersionInfo> {
-  const headers = { 'X-Api-Token': apiToken };
-  const gameVersionsResponse = await axios.get<CurseForgeGameVersion[]>(
-    `${CURSEFORGE_API_URL}/versions`,
-    { headers }
-  );
-  const gameVersionTypesResponse = await axios.get<CurseForgeGameVersionType[]>(
-    `${CURSEFORGE_API_URL}/version-types`,
-    {
-      headers,
-    }
-  );
+  const headers = { 'x-api-key': apiToken };
+  const gameVersionsResponse = await axios.get<
+    CurseForgeCoreListResponse<CurseForgeGameVersionGroup[]>
+  >(`${CURSEFORGE_API_URL}/v2/games/${MINECRAFT_GAME_ID}/versions`, { headers });
+  const gameVersionTypesResponse = await axios.get<
+    CurseForgeCoreListResponse<CurseForgeGameVersionType[]>
+  >(`${CURSEFORGE_API_URL}/v1/games/${MINECRAFT_GAME_ID}/version-types`, { headers });
 
-  const gameVersionTypes = gameVersionTypesResponse.data;
+  const gameVersionTypes = [...gameVersionTypesResponse.data.data];
 
-  if (!gameVersionTypes.some((x) => x.id === BUKKIT_GAME_VERSION_TYPE.id)) {
+  if (!gameVersionTypes.some((type) => type.id === BUKKIT_GAME_VERSION_TYPE.id)) {
     gameVersionTypes.push(BUKKIT_GAME_VERSION_TYPE);
   }
 
   return {
-    versions: gameVersionsResponse.data,
+    groups: gameVersionsResponse.data.data,
     types: gameVersionTypes,
   };
 }
@@ -157,14 +164,16 @@ async function fetchCurseForgeGameVersionInfo(
  * Filter game versions by their type name prefix.
  */
 function filterGameVersionsByTypeName(
-  versions: CurseForgeGameVersion[],
+  groups: CurseForgeGameVersionGroup[],
   types: CurseForgeGameVersionType[],
   typeName: string
 ): CurseForgeGameVersion[] {
   const matchingTypeIds = new Set(
     types.filter((type) => type.slug.startsWith(typeName)).map((type) => type.id)
   );
-  return versions.filter((version) => matchingTypeIds.has(version.gameVersionTypeID));
+  return groups
+    .filter((group) => matchingTypeIds.has(group.type))
+    .flatMap((group) => group.versions);
 }
 
 /**
