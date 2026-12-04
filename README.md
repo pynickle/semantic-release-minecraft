@@ -42,7 +42,9 @@ Remember to configure the repository secrets in the repository settings.
 
 Below are the links to obtain API tokens for CurseForge and Modrinth:
 
-[CurseForge](https://authors-old.curseforge.com/account/api-tokens)
+[CurseForge Core API](https://console.curseforge.com/)
+
+`CURSEFORGE_TOKEN` is a Core API key from the [CurseForge for Studios console](https://console.curseforge.com/). During prepare, the plugin sends it as the `x-api-key` header to `https://api.curseforge.com` to resolve game version, loader, Java, and environment IDs. The file upload sends the same token.
 
 > Once obtained, your Modrinth API token can only be viewed once. Please ensure you save your API token securely.
 
