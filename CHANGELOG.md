@@ -1,3 +1,13 @@
+## [2.4.3](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.2...v2.4.3) (2026-12-04)
+
+### 🐛 Bug Fixes
+
+* fetch CurseForge versions from the Core API ([a3685cc](https://github.com/pynickle/semantic-release-minecraft/commit/a3685ccb2a3dc92dc297115a048752e50b87137d))
+
+### 👷 CI/CD
+
+* run releases on Node 26 ([c038adf](https://github.com/pynickle/semantic-release-minecraft/commit/c038adf9161d8c558c0bfc272112180a6cf3de47))
+
 ## [2.4.2](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.1...v2.4.2) (2026-10-11)
 
 ### 🔧 Miscellaneous Changes
