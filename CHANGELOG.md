@@ -1,3 +1,9 @@
+## [2.4.5](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.4...v2.4.5) (2026-12-04)
+
+### 🐛 Bug Fixes
+
+* use separate CurseForge keys for versions and uploads ([db3e2fa](https://github.com/pynickle/semantic-release-minecraft/commit/db3e2fa11126e65e5f3eec5c1e9c1c582fb88431))
+
 ## [2.4.4](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.3...v2.4.4) (2026-12-04)
 
 ### 🐛 Bug Fixes
