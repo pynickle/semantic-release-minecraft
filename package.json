@@ -33,7 +33,7 @@
     "@types/lodash": "^4.17.28",
     "@types/node": "^26.6.11",
     "conventional-changelog-conventionalcommits": "^9.3.1",
-    "oxfmt": "^0.81.0",
+    "oxfmt": "^0.82.0",
     "oxlint": "^1.96.0",
     "semantic-release": "^26.0.1",
     "typescript": "^7.0.2"
