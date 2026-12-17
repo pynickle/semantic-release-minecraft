@@ -1,3 +1,9 @@
+## [2.4.6](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.5...v2.4.6) (2026-12-17)
+
+### 🔧 Miscellaneous Changes
+
+* **deps:** update dependency glob to ^15.0.5 ([af92943](https://github.com/pynickle/semantic-release-minecraft/commit/af92943dc24af6c195f9f898d8faf980a82db603))
+
 ## [2.4.5](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.4...v2.4.5) (2026-12-04)
 
 ### 🐛 Bug Fixes
