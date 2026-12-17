@@ -1,3 +1,9 @@
+## [2.4.8](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.7...v2.4.8) (2026-12-17)
+
+### 🔧 Miscellaneous Changes
+
+* **deps:** update dependency semantic-release to ^26.0.2 ([b698f45](https://github.com/pynickle/semantic-release-minecraft/commit/b698f45cef7b4f4eb58f76d0e957cb51fb1b23a0))
+
 ## [2.4.7](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.6...v2.4.7) (2026-12-17)
 
 ### 🔧 Miscellaneous Changes
