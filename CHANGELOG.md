@@ -1,3 +1,10 @@
+## [2.4.7](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.6...v2.4.7) (2026-12-17)
+
+### 🔧 Miscellaneous Changes
+
+* **deps:** update dependency node to v26.15.0 ([5567d7a](https://github.com/pynickle/semantic-release-minecraft/commit/5567d7a0c280e3e5135f892bd2a4143565073e04))
+* **deps:** update dependency oxfmt to ^0.83.0 ([4678afc](https://github.com/pynickle/semantic-release-minecraft/commit/4678afc0437b90d4af86a56d0c3fe067242d942d))
+
 ## [2.4.6](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.5...v2.4.6) (2026-12-17)
 
 ### 🔧 Miscellaneous Changes
