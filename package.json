@@ -36,7 +36,7 @@
     "oxfmt": "^0.83.0",
     "oxlint": "^1.96.0",
     "semantic-release": "^26.0.2",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "peerDependencies": {
     "semantic-release": ">=18.0.0"
