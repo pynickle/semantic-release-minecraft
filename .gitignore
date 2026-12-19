@@ -49,5 +49,6 @@ coverage
 
 .agents/
 .claude/
+.grok/
 
 skills-lock.json
