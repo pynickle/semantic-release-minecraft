@@ -1,23 +1,15 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": [],
+  "plugins": ["typescript", "unicorn"],
   "categories": {
-    "correctness": "off"
+    "correctness": "error",
+    "suspicious": "warn"
   },
   "env": {
-    "builtin": true
+    "builtin": true,
+    "node": true
   },
-  "overrides": [
-    {
-      "files": ["app/**/*.ts", "app/**/*.vue", "server/**/*.ts", "shared/**/*.ts"],
-      "rules": {
-        "curly": "off",
-        "no-unexpected-multiline": "off",
-        "unicorn/empty-brace-spaces": "off",
-        "unicorn/no-nested-ternary": "off",
-        "unicorn/number-literal-case": "off"
-      },
-      "plugins": ["unicorn"]
-    }
-  ]
+  "rules": {
+    "unicorn/no-null": "off"
+  }
 }
