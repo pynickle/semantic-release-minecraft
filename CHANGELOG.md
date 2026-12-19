@@ -1,3 +1,29 @@
+## [2.5.0](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.9...v2.5.0) (2026-12-19)
+
+### ✨ Features
+
+* **config:** add schema validation, strategy overrides, and deduplicated file resolver ([ca6c599](https://github.com/pynickle/semantic-release-minecraft/commit/ca6c599187db62dad1dded731ac9d9a0213ceeb7))
+* **core:** add PluginError, safe template engine, and HTTP retry utility ([fdfac4b](https://github.com/pynickle/semantic-release-minecraft/commit/fdfac4b6bbab50c1f4366a82387eb2d9bdaf94fb))
+* **lifecycle:** shift preflight checks to verifyConditions/verifyRelease and isolate publish errors ([b5831a8](https://github.com/pynickle/semantic-release-minecraft/commit/b5831a878dc425c51146daa5bc31d39863e2ad45))
+* **platforms:** harden CurseForge and Modrinth clients with strict validation ([7c34a1f](https://github.com/pynickle/semantic-release-minecraft/commit/7c34a1f42937f16a865a80a6bdabeb571137feef))
+
+### 🐛 Bug Fixes
+
+* address code-review findings across validation, platform clients, and lifecycle ([56faa94](https://github.com/pynickle/semantic-release-minecraft/commit/56faa94697fca876fce75248fe4a506ddfdea661))
+
+### 📚 Documentation
+
+* fix documentation errors and document preflight validation and strategy overrides ([da8aa54](https://github.com/pynickle/semantic-release-minecraft/commit/da8aa54a71b3c1b893fd6bbe45528eb8de8360d2))
+
+### 👷 CI/CD
+
+* enable oxlint correctness rules and run lint and tests in workflows ([5c25c1b](https://github.com/pynickle/semantic-release-minecraft/commit/5c25c1be092e90bc59e5f7bc9475c6c691910120))
+
+### 🔧 Miscellaneous Changes
+
+* **deps:** update all dependencies to latest versions ([a63b1af](https://github.com/pynickle/semantic-release-minecraft/commit/a63b1afb792e1d2adf693cf3deb7dcda26a0813f))
+* ignore .grok directory ([672d778](https://github.com/pynickle/semantic-release-minecraft/commit/672d778fb553d3add658360f59bfa0d75eda4b46))
+
 ## [2.4.9](https://github.com/pynickle/semantic-release-minecraft/compare/v2.4.8...v2.4.9) (2026-12-18)
 
 ### 🔧 Miscellaneous Changes
