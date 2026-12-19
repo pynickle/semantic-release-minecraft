@@ -14,8 +14,14 @@ import type {
   ReleaseType,
   Strategy,
 } from '../definitions/plugin-config.js';
-import { PluginError, formatAxiosErrorDetail, formatHttpStatusDetail } from '../errors.js';
+import {
+  PluginError,
+  classifyHttpError,
+  formatAxiosErrorDetail,
+  formatHttpStatusDetail,
+} from '../errors.js';
 import { resolveEffectiveStrategyConfig } from '../utils/config.js';
+import type { EffectiveStrategyConfig } from '../utils/config.js';
 import type { PublishingFiles } from '../utils/files.js';
 import {
   DEFAULT_METADATA_TIMEOUT_MS,
@@ -93,6 +99,16 @@ interface ModrinthLoaderTag {
   name: string;
 }
 
+export interface BuildModrinthVersionOptions {
+  pluginConfig: PluginConfig;
+  context: PublishContext;
+  strategy: Strategy;
+  filePartNames: string[];
+  primaryFilePartName?: string;
+  token: string;
+  slugCache: Map<string, string>;
+}
+
 export interface PublishModrinthOptions {
   pluginConfig: PluginConfig;
   context: PublishContext;
@@ -111,8 +127,17 @@ function getModrinthHeaders(token?: string): Record<string, string> {
   return token ? { 'User-Agent': USER_AGENT, Authorization: token } : { 'User-Agent': USER_AGENT };
 }
 
+function isMissingUserReadScopeError(error: unknown): boolean {
+  if (!axios.isAxiosError(error) || !error.response) return false;
+  const status = error.response.status;
+  if (status !== 401 && status !== 403) return false;
+  const detail = formatAxiosErrorDetail(error);
+  return /scope|USER_READ/i.test(detail);
+}
+
 /**
  * Verifies the Modrinth token and checks that the target project exists.
+ * Least-privilege PATs without `USER_READ` scope emit a warning instead of failing preflight.
  */
 export async function verifyModrinthAuthAndProject(
   token: string,
@@ -144,34 +169,33 @@ export async function verifyModrinthAuthAndProject(
   ]);
 
   if (userResult.status === 'rejected') {
-    const detail = formatAxiosErrorDetail(userResult.reason);
-    throw new PluginError(
-      'EMODRINTHAUTH',
-      'Modrinth authentication failed. Verify MODRINTH_TOKEN.',
-      detail,
-      { cause: userResult.reason }
-    );
+    if (isMissingUserReadScopeError(userResult.reason)) {
+      const warnMessage =
+        'Modrinth token lacks USER_READ scope; skipping /v2/user check (VERSION_CREATE will be verified during upload).';
+      if (logger?.warn) {
+        logger.warn(warnMessage);
+      } else {
+        logger?.log?.(warnMessage);
+      }
+    } else {
+      throw classifyHttpError(userResult.reason, {
+        authCode: 'EMODRINTHAUTH',
+        authMessage: 'Modrinth authentication failed. Verify MODRINTH_TOKEN.',
+        fallbackCode: 'EMODRINTHPROJECT',
+        fallbackMessage: 'Failed to reach Modrinth API during token verification.',
+      });
+    }
   }
 
   if (projectResult.status === 'rejected') {
-    const status = axios.isAxiosError(projectResult.reason)
-      ? projectResult.reason.response?.status
-      : undefined;
-    const detail = formatAxiosErrorDetail(projectResult.reason);
-    if (status === 401 || status === 403) {
-      throw new PluginError(
-        'EMODRINTHAUTH',
-        `Modrinth token does not have access to project "${projectId}".`,
-        detail,
-        { cause: projectResult.reason }
-      );
-    }
-    throw new PluginError(
-      'EMODRINTHPROJECT',
-      `Modrinth project "${projectId}" could not be verified.`,
-      detail,
-      { cause: projectResult.reason }
-    );
+    throw classifyHttpError(projectResult.reason, {
+      authCode: 'EMODRINTHAUTH',
+      authMessage: `Modrinth token does not have access to project "${projectId}".`,
+      notFoundCode: 'EMODRINTHPROJECT',
+      notFoundMessage: `Modrinth project "${projectId}" was not found.`,
+      fallbackCode: 'EMODRINTHPROJECT',
+      fallbackMessage: `Modrinth project "${projectId}" could not be verified.`,
+    });
   }
 
   const data = projectResult.value.data;
@@ -230,6 +254,10 @@ export async function fetchModrinthTags(logger?: RetryLogger): Promise<ModrinthT
   }
 }
 
+export function normalizeModrinthLoader(loader: string): string {
+  return loader.trim().toLowerCase();
+}
+
 /**
  * Validates rendered game versions and loaders against Modrinth's tag catalog.
  */
@@ -241,12 +269,14 @@ export function validateModrinthVersionFields(
 ): void {
   const issues: string[] = [];
 
-  const invalidVersions = gameVersions.filter((version) => !tags.gameVersions.has(version));
+  const invalidVersions = gameVersions.filter((version) => !tags.gameVersions.has(version.trim()));
   if (invalidVersions.length > 0) {
     issues.push(`game_versions: ${invalidVersions.map((v) => `"${v}"`).join(', ')}`);
   }
 
-  const invalidLoaders = loaders.filter((loader) => !tags.loaders.has(loader.toLowerCase()));
+  const invalidLoaders = loaders.filter(
+    (loader) => !tags.loaders.has(normalizeModrinthLoader(loader))
+  );
   if (invalidLoaders.length > 0) {
     issues.push(`mod_loaders: ${invalidLoaders.map((l) => `"${l}"`).join(', ')}`);
   }
@@ -327,13 +357,11 @@ function prepareUploadFiles(files: string[], primaryFile: string): PreparedUploa
 }
 
 async function resolveDependencies(
-  pluginConfig: PluginConfig,
-  strategy: Strategy,
+  effective: EffectiveStrategyConfig,
   token: string,
   slugCache: Map<string, string>,
   logger?: RetryLogger
 ): Promise<ModrinthDependencyConfig[]> {
-  const effective = resolveEffectiveStrategyConfig(pluginConfig, strategy);
   if (effective.modrinth?.dependencies) {
     return effective.modrinth.dependencies;
   }
@@ -355,14 +383,10 @@ async function resolveDependencies(
  * Builds the version payload sent with a Modrinth upload without templating nextRelease.notes.
  */
 export async function buildModrinthVersionData(
-  pluginConfig: PluginConfig,
-  context: PublishContext,
-  strategy: Strategy,
-  filePartNames: string[],
-  primaryFilePartName: string | undefined,
-  token: string,
-  slugCache: Map<string, string>
+  options: BuildModrinthVersionOptions
 ): Promise<ModrinthVersionData> {
+  const { pluginConfig, context, strategy, filePartNames, primaryFilePartName, token, slugCache } =
+    options;
   const effective = resolveEffectiveStrategyConfig(pluginConfig, strategy);
   const { modrinth } = effective;
   if (!modrinth?.project_id) {
@@ -372,6 +396,19 @@ export async function buildModrinthVersionData(
   const { nextRelease, logger } = context;
   const templateContext = createTemplateContext(context, strategy);
 
+  const rawGameVersions =
+    resolveAndRenderTemplates(
+      [modrinth.game_versions, pluginConfig.game_versions],
+      templateContext,
+      'modrinth.game_versions'
+    ) ?? [];
+  const rawLoaders =
+    resolveAndRenderTemplates(
+      [modrinth.mod_loaders, pluginConfig.mod_loaders],
+      templateContext,
+      'modrinth.mod_loaders'
+    ) ?? [];
+
   const versionData: ModrinthVersionData = {
     project_id: modrinth.project_id,
     file_parts: filePartNames,
@@ -380,7 +417,7 @@ export async function buildModrinthVersionData(
     status: modrinth.status ?? 'listed',
     requested_status: modrinth.requested_status ?? 'listed',
     environment: modrinth.environment,
-    dependencies: await resolveDependencies(pluginConfig, strategy, token, slugCache, logger),
+    dependencies: await resolveDependencies(effective, token, slugCache, logger),
     name:
       resolveAndRenderTemplate(
         [modrinth.display_name, pluginConfig.display_name],
@@ -393,18 +430,8 @@ export async function buildModrinthVersionData(
         templateContext,
         'modrinth.version_number'
       ) ?? nextRelease.version,
-    game_versions:
-      resolveAndRenderTemplates(
-        [modrinth.game_versions, pluginConfig.game_versions],
-        templateContext,
-        'modrinth.game_versions'
-      ) ?? [],
-    loaders:
-      resolveAndRenderTemplates(
-        [modrinth.mod_loaders, pluginConfig.mod_loaders],
-        templateContext,
-        'modrinth.mod_loaders'
-      ) ?? [],
+    game_versions: rawGameVersions.map((version) => version.trim()),
+    loaders: rawLoaders.map(normalizeModrinthLoader),
   };
 
   if (primaryFilePartName) versionData.primary_file = primaryFilePartName;
@@ -451,15 +478,15 @@ export async function publishToModrinth(
   logger.log(`Publishing ${files.files.length} file(s) to Modrinth project ${projectId}...`);
 
   const preparedFiles = prepareUploadFiles(files.files, files.primaryFile);
-  const versionData = await buildModrinthVersionData(
+  const versionData = await buildModrinthVersionData({
     pluginConfig,
     context,
     strategy,
-    preparedFiles.files.map((file) => file.partName),
-    preparedFiles.primaryFilePartName,
+    filePartNames: preparedFiles.files.map((file) => file.partName),
+    primaryFilePartName: preparedFiles.primaryFilePartName,
     token,
-    slugCache
-  );
+    slugCache,
+  });
 
   try {
     const response = await requestWithRetry(
@@ -497,22 +524,11 @@ export async function publishToModrinth(
       formatHttpStatusDetail(response.status, response.statusText, responseData)
     );
   } catch (error) {
-    if (error instanceof PluginError) throw error;
-    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-    const detail = formatAxiosErrorDetail(error);
-    if (status === 401 || status === 403) {
-      throw new PluginError(
-        'EMODRINTHAUTH',
-        `Modrinth upload authentication/authorization failed for version "${versionData.version_number}".`,
-        detail,
-        { cause: error }
-      );
-    }
-    throw new PluginError(
-      'EMODRINTHUPLOAD',
-      `Failed to publish version "${versionData.version_number}" to Modrinth project ${projectId}.`,
-      detail,
-      { cause: error }
-    );
+    throw classifyHttpError(error, {
+      authCode: 'EMODRINTHAUTH',
+      authMessage: `Modrinth upload authentication/authorization failed for version "${versionData.version_number}".`,
+      fallbackCode: 'EMODRINTHUPLOAD',
+      fallbackMessage: `Failed to publish version "${versionData.version_number}" to Modrinth project ${projectId}.`,
+    });
   }
 }

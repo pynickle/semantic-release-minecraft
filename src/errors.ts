@@ -43,39 +43,39 @@ export function throwAggregated(errors: Error[], summary?: string): never {
   throw new AggregateError(errors, summary ?? `${errors.length} errors occurred`);
 }
 
+function truncateText(text: string): string {
+  return text.length > MAX_RESPONSE_BODY_LENGTH
+    ? `${text.slice(0, MAX_RESPONSE_BODY_LENGTH)}...`
+    : text;
+}
+
 function serializeResponseData(data: unknown): string | undefined {
   if (data == null) return undefined;
 
   if (typeof data === 'string') {
     const trimmed = data.trim();
-    if (!trimmed) return undefined;
-    return trimmed.length > MAX_RESPONSE_BODY_LENGTH
-      ? `${trimmed.slice(0, MAX_RESPONSE_BODY_LENGTH)}...`
-      : trimmed;
+    return trimmed ? truncateText(trimmed) : undefined;
   }
 
   if (typeof data === 'object') {
     const record = data as Record<string, unknown>;
     if (typeof record.error === 'string' && typeof record.description === 'string') {
-      return `${record.error}: ${record.description}`;
+      return truncateText(`${record.error}: ${record.description}`);
     }
     if (typeof record.error === 'string') {
-      return record.error;
+      return truncateText(record.error);
     }
     if (typeof record.message === 'string') {
-      return record.message;
+      return truncateText(record.message);
     }
     try {
-      const json = JSON.stringify(data);
-      return json.length > MAX_RESPONSE_BODY_LENGTH
-        ? `${json.slice(0, MAX_RESPONSE_BODY_LENGTH)}...`
-        : json;
+      return truncateText(JSON.stringify(data));
     } catch {
       return '[unserializable response body]';
     }
   }
 
-  return String(data);
+  return truncateText(String(data));
 }
 
 export function formatHttpStatusDetail(
@@ -106,4 +106,28 @@ export function formatAxiosErrorDetail(error: unknown): string {
   }
 
   return String(error);
+}
+
+export interface HttpErrorClassification {
+  authCode: PluginErrorCode;
+  authMessage: string;
+  notFoundCode?: PluginErrorCode;
+  notFoundMessage?: string;
+  fallbackCode: PluginErrorCode;
+  fallbackMessage: string;
+}
+
+export function classifyHttpError(error: unknown, spec: HttpErrorClassification): PluginError {
+  if (error instanceof PluginError) return error;
+
+  const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+  const detail = formatAxiosErrorDetail(error);
+
+  if (status === 401 || status === 403) {
+    return new PluginError(spec.authCode, spec.authMessage, detail, { cause: error });
+  }
+  if (status === 404 && spec.notFoundCode && spec.notFoundMessage) {
+    return new PluginError(spec.notFoundCode, spec.notFoundMessage, detail, { cause: error });
+  }
+  return new PluginError(spec.fallbackCode, spec.fallbackMessage, detail, { cause: error });
 }

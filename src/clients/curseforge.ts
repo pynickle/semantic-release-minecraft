@@ -18,8 +18,9 @@ import type {
   ReleaseType,
   Strategy,
 } from '../definitions/plugin-config.js';
-import { PluginError, formatAxiosErrorDetail } from '../errors.js';
+import { PluginError, classifyHttpError } from '../errors.js';
 import { resolveEffectiveStrategyConfig } from '../utils/config.js';
+import type { EffectiveStrategyConfig } from '../utils/config.js';
 import type { PublishingFiles } from '../utils/files.js';
 import {
   DEFAULT_METADATA_TIMEOUT_MS,
@@ -103,6 +104,7 @@ export interface PublishCurseForgeOptions {
   files: PublishingFiles;
   gameVersionIds: number[];
   modInfo?: CurseForgeModInfo;
+  onPrimaryUploaded?: (result: CurseForgePublishResult) => void;
 }
 
 export interface CurseForgePublishResult {
@@ -191,22 +193,12 @@ export async function fetchCurseForgeGameVersionMap(
       ),
     };
   } catch (error) {
-    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-    const detail = formatAxiosErrorDetail(error);
-    if (status === 401 || status === 403) {
-      throw new PluginError(
-        'ECURSEFORGEAUTH',
-        'CurseForge Core API authentication failed. Verify CURSEFORGE_API_KEY.',
-        detail,
-        { cause: error }
-      );
-    }
-    throw new PluginError(
-      'ECURSEFORGEVERSION',
-      'Failed to fetch CurseForge game versions.',
-      detail,
-      { cause: error }
-    );
+    throw classifyHttpError(error, {
+      authCode: 'ECURSEFORGEAUTH',
+      authMessage: 'CurseForge Core API authentication failed. Verify CURSEFORGE_API_KEY.',
+      fallbackCode: 'ECURSEFORGEVERSION',
+      fallbackMessage: 'Failed to fetch CurseForge game versions.',
+    });
   }
 }
 
@@ -249,31 +241,15 @@ export async function verifyCurseForgeProject(
       websiteUrl: mod.links?.websiteUrl,
     };
   } catch (error) {
-    if (error instanceof PluginError) throw error;
-    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-    const detail = formatAxiosErrorDetail(error);
-    if (status === 401 || status === 403) {
-      throw new PluginError(
-        'ECURSEFORGEAUTH',
+    throw classifyHttpError(error, {
+      authCode: 'ECURSEFORGEAUTH',
+      authMessage:
         'CurseForge Core API authentication failed while verifying project. Check CURSEFORGE_API_KEY.',
-        detail,
-        { cause: error }
-      );
-    }
-    if (status === 404) {
-      throw new PluginError(
-        'ECURSEFORGEPROJECT',
-        `CurseForge project "${projectId}" was not found.`,
-        detail,
-        { cause: error }
-      );
-    }
-    throw new PluginError(
-      'ECURSEFORGEPROJECT',
-      `Failed to verify CurseForge project "${projectId}".`,
-      detail,
-      { cause: error }
-    );
+      notFoundCode: 'ECURSEFORGEPROJECT',
+      notFoundMessage: `CurseForge project "${projectId}" was not found.`,
+      fallbackCode: 'ECURSEFORGEPROJECT',
+      fallbackMessage: `Failed to verify CurseForge project "${projectId}".`,
+    });
   }
 }
 
@@ -386,10 +362,8 @@ export function resolveCurseForgeGameVersionIds(
 }
 
 function getCurseForgeRelations(
-  pluginConfig: PluginConfig,
-  strategy: Strategy
+  effective: EffectiveStrategyConfig
 ): CurseForgeRelation[] | undefined {
-  const effective = resolveEffectiveStrategyConfig(pluginConfig, strategy);
   const configuredRelations = effective.curseforge?.relations;
   if (configuredRelations) {
     return configuredRelations.map((relation) => ({
@@ -445,7 +419,7 @@ export function buildCurseForgeMetadata(
       ) ?? [],
   };
 
-  const projects = getCurseForgeRelations(pluginConfig, strategy);
+  const projects = getCurseForgeRelations(effective);
   if (projects) metadata.relations = { projects };
 
   return metadata;
@@ -518,33 +492,25 @@ async function uploadCurseForgeFile(options: {
       JSON.stringify(responseData)
     );
   } catch (error) {
-    if (error instanceof PluginError) throw error;
-    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-    const detail = formatAxiosErrorDetail(error);
-    if (status === 401 || status === 403) {
-      throw new PluginError(
-        'ECURSEFORGEAUTH',
-        `CurseForge upload authentication failed for "${fileName}". Check CURSEFORGE_TOKEN.`,
-        detail,
-        { cause: error }
-      );
-    }
-    throw new PluginError(
-      'ECURSEFORGEUPLOAD',
-      `Failed to upload "${fileName}" to CurseForge project ${projectId}.`,
-      detail,
-      { cause: error }
-    );
+    throw classifyHttpError(error, {
+      authCode: 'ECURSEFORGEAUTH',
+      authMessage: `CurseForge upload authentication failed for "${fileName}". Check CURSEFORGE_TOKEN.`,
+      fallbackCode: 'ECURSEFORGEUPLOAD',
+      fallbackMessage: `Failed to upload "${fileName}" to CurseForge project ${projectId}.`,
+    });
   }
 }
 
 /**
  * Publishes pre-resolved primary and additional files to CurseForge.
+ * Invokes `onPrimaryUploaded` immediately after the primary file succeeds so partial failures
+ * on additional files still surface the live primary upload URL.
  */
 export async function publishToCurseforge(
   options: PublishCurseForgeOptions
 ): Promise<CurseForgePublishResult> {
-  const { pluginConfig, context, strategy, files, gameVersionIds, modInfo } = options;
+  const { pluginConfig, context, strategy, files, gameVersionIds, modInfo, onPrimaryUploaded } =
+    options;
   const { env, logger } = context;
   const projectId = pluginConfig.curseforge?.project_id;
   const apiToken = env.CURSEFORGE_TOKEN;
@@ -567,6 +533,12 @@ export async function publishToCurseforge(
     filePath: files.primaryFile,
   });
 
+  const primaryResult: CurseForgePublishResult = {
+    id: primaryFileId,
+    url: buildCurseForgeFileUrl(projectId, primaryFileId, modInfo),
+  };
+  onPrimaryUploaded?.(primaryResult);
+
   for (const filePath of files.files) {
     if (filePath === files.primaryFile) continue;
 
@@ -580,8 +552,5 @@ export async function publishToCurseforge(
     });
   }
 
-  return {
-    id: primaryFileId,
-    url: buildCurseForgeFileUrl(projectId, primaryFileId, modInfo),
-  };
+  return primaryResult;
 }

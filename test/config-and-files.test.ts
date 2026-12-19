@@ -43,9 +43,56 @@ describe('plugin config validation', () => {
     };
     expect(() => validatePluginConfig(skippedConfig, {})).not.toThrow();
     expect(resolveEnabledPlatforms(skippedConfig, {})).toEqual({
-      curseforge: false,
-      modrinth: false,
+      curseforge: undefined,
+      modrinth: undefined,
     });
+  });
+
+  test('validates token-without-project_id, partial CurseForge secrets, numeric project_id, and strategy project_id overrides', () => {
+    expect(() =>
+      validatePluginConfig({}, { CURSEFORGE_API_KEY: 'key', CURSEFORGE_TOKEN: 'token' })
+    ).toThrow(/project ID is required/);
+
+    expect(() => validatePluginConfig({}, { MODRINTH_TOKEN: 'mr-token' })).toThrow(
+      /Modrinth project ID is required/
+    );
+
+    expect(() =>
+      validatePluginConfig({ curseforge: { project_id: '123' } }, { CURSEFORGE_TOKEN: 'token' })
+    ).toThrow(/CURSEFORGE_API_KEY is required/);
+
+    expect(() =>
+      validatePluginConfig({ curseforge: { project_id: '123' } }, { CURSEFORGE_API_KEY: 'key' })
+    ).toThrow(/CURSEFORGE_TOKEN is required/);
+
+    const malformedIds = {
+      skip_missing_token: true,
+      curseforge: { project_id: 1250626, java_versions: null },
+      modrinth: {
+        project_id: 'uWsLN21d',
+        dependencies: [{ project_id: '   ', dependency_type: 'required' }],
+      },
+      strategies: [
+        {
+          loader: 'fabric',
+          modrinth: { project_id: 'other-id' },
+        },
+      ],
+    } as unknown as PluginConfig;
+
+    try {
+      validatePluginConfig(malformedIds, {});
+      expect.unreachable('Expected validation error for malformed IDs and null java_versions');
+    } catch (caught) {
+      expect(caught).toBeInstanceOf(AggregateError);
+      const messages = ((caught as AggregateError).errors as PluginError[])
+        .map((e) => e.message)
+        .join('\n');
+      expect(messages).toContain('curseforge.project_id');
+      expect(messages).toContain('java_versions');
+      expect(messages).toContain('modrinth.dependencies[0]');
+      expect(messages).toContain('strategies[0].modrinth.project_id');
+    }
   });
 
   test('rejects empty strategies array, invalid enums, bad java_versions, and malformed templates in one aggregate error', () => {
@@ -90,7 +137,7 @@ describe('plugin config validation', () => {
     }
   });
 
-  test('merges strategy-level dependencies and platform overrides cleanly', () => {
+  test('merges strategy-level dependencies and platform overrides while keeping top-level project_id immutable', () => {
     const config: PluginConfig = {
       game_versions: ['26.2'],
       dependencies: [{ slug: 'yacl', type: 'optional' }],
@@ -151,7 +198,7 @@ describe('file resolution and deduplication', () => {
     expect(matched).toEqual([resolve(dir, 'mod.jar')]);
   });
 
-  test('selects primary file with primary_file_glob and throws PluginError for ambiguous/missing cases', async () => {
+  test('selects primary file and throws PluginError for ambiguous, multiple-primary, or missing cases', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'srm-primary-'));
     tempDirs.push(dir);
     await writeFile(join(dir, 'mod-1.0.0.jar'), 'main');
@@ -170,6 +217,15 @@ describe('file resolution and deduplication', () => {
     await expect(
       findFilesAndPrimaryFile(multiWithoutPrimary, context, {}, 'curseforge')
     ).rejects.toMatchObject({ code: 'EMULTIPLEFILESNOPRIMARY', semanticRelease: true });
+
+    const ambiguousPrimary: PluginConfig = {
+      glob: '*.jar',
+      primary_file_glob: 'mod-*.jar',
+      curseforge: { project_id: '123' },
+    };
+    await expect(
+      findFilesAndPrimaryFile(ambiguousPrimary, context, {}, 'curseforge')
+    ).rejects.toMatchObject({ code: 'EMULTIPLEPRIMARYFILES', semanticRelease: true });
 
     const withPrimary: PluginConfig = {
       glob: '*.jar',
@@ -209,7 +265,10 @@ describe('file resolution and deduplication', () => {
     };
 
     await expect(
-      resolveAllPublishFiles(config, context, { curseforge: true, modrinth: true })
+      resolveAllPublishFiles(config, context, {
+        curseforge: { projectId: '123', apiKey: 'key', token: 'token' },
+        modrinth: { projectId: 'abc', token: 'mr-token' },
+      })
     ).rejects.toThrow(AggregateError);
   });
 });

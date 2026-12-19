@@ -6,12 +6,13 @@ import type { PrepareContext, PublishContext } from 'semantic-release';
 import type { PluginConfig, PublishingPlatform, Strategy } from '../definitions/plugin-config.js';
 import { PluginError, throwAggregated } from '../errors.js';
 import {
+  formatPlatformLabel,
   formatStrategyLabel,
-  getConfiguredStrategies,
   resolveEffectiveStrategyConfig,
 } from './config.js';
-import type { EnabledPlatforms } from './config.js';
+import type { ResolvedPlatforms } from './config.js';
 import { createTemplateContext, resolveAndRenderTemplates } from './template.js';
+import { getStrategies } from './utils.js';
 
 export const DEFAULT_FILE_PATTERNS = [
   'build/libs/!(*-@(dev|sources|javadoc)).jar',
@@ -68,12 +69,13 @@ export async function findFilesByGlob(
   patterns: string[] = DEFAULT_FILE_PATTERNS,
   context: FileResolutionContext
 ): Promise<string[]> {
-  const files = await findGlobMatches(patterns, context);
+  const effectivePatterns = patterns.length > 0 ? patterns : DEFAULT_FILE_PATTERNS;
+  const files = await findGlobMatches(effectivePatterns, context);
 
   if (files.length === 0) {
     throw new PluginError(
       'ENOFILES',
-      `No files found matching patterns: ${patterns.join(', ')}`,
+      `No files found matching patterns: ${effectivePatterns.join(', ')}`,
       `Working directory: ${context.cwd ?? process.cwd()}`
     );
   }
@@ -88,7 +90,7 @@ async function selectPrimaryFile(
 ): Promise<string> {
   const { logger } = context;
 
-  if (!primaryPatterns) {
+  if (!primaryPatterns || primaryPatterns.length === 0) {
     if (files.length > 1) {
       throw new PluginError(
         'EMULTIPLEFILESNOPRIMARY',
@@ -144,7 +146,9 @@ export async function findFilesAndPrimaryFile(
   );
 
   const files = await findFilesByGlob(filesGlob, context);
-  logger.log(`Found ${files.length} file(s) for ${platform} publishing: ${files.join(', ')}`);
+  logger.log(
+    `Found ${files.length} file(s) for ${formatPlatformLabel(platform)} publishing: ${files.join(', ')}`
+  );
 
   const primaryPatterns = resolveAndRenderTemplates(
     [platformConfig?.primary_file_glob, pluginConfig.primary_file_glob],
@@ -163,9 +167,9 @@ export async function findFilesAndPrimaryFile(
 export async function resolveAllPublishFiles(
   pluginConfig: PluginConfig,
   context: FileResolutionContext,
-  enabledPlatforms: EnabledPlatforms
+  resolvedPlatforms: ResolvedPlatforms
 ): Promise<StrategyPublishFiles[]> {
-  const strategies = getConfiguredStrategies(pluginConfig);
+  const strategies = getStrategies(pluginConfig.strategies);
   const results: StrategyPublishFiles[] = [];
   const errors: Error[] = [];
 
@@ -174,15 +178,16 @@ export async function resolveAllPublishFiles(
     const entry: StrategyPublishFiles = {};
 
     for (const platform of ['curseforge', 'modrinth'] as const) {
-      if (!enabledPlatforms[platform]) continue;
+      if (!resolvedPlatforms[platform]) continue;
       try {
         entry[platform] = await findFilesAndPrimaryFile(pluginConfig, context, strategy, platform);
       } catch (error) {
+        const platformLabel = formatPlatformLabel(platform);
         if (error instanceof PluginError) {
           errors.push(
             new PluginError(
               error.code,
-              `[${platform} / ${label}] ${error.message}`,
+              `[${platformLabel} / ${label}] ${error.message}`,
               error.details,
               { cause: error }
             )

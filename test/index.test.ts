@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,13 +13,8 @@ import type {
 
 import type { PluginConfig } from '../src/definitions/plugin-config.js';
 import { PluginError } from '../src/errors.js';
-import {
-  prepare,
-  publish,
-  resetPluginState,
-  verifyConditions,
-  verifyRelease,
-} from '../src/index.js';
+import { prepare, publish, verifyConditions, verifyRelease } from '../src/index.js';
+import { resetPluginState } from '../src/state.js';
 
 const cfVersionGroups = [
   { type: 2, versions: [{ id: 26, slug: '26-2', name: '26.2' }] },
@@ -126,14 +121,20 @@ const fullEnv = {
 };
 
 describe('semantic-release lifecycle hooks', () => {
-  const axiosGet = spyOn(axios, 'get');
-  const axiosPost = spyOn(axios, 'post');
+  let axiosGet: ReturnType<typeof spyOn>;
+  let axiosPost: ReturnType<typeof spyOn>;
   const tempDirs: string[] = [];
+
+  beforeEach(() => {
+    resetPluginState();
+    axiosGet = spyOn(axios, 'get');
+    axiosPost = spyOn(axios, 'post');
+  });
 
   afterEach(async () => {
     resetPluginState();
-    axiosGet.mockReset();
-    axiosPost.mockReset();
+    axiosGet.mockRestore();
+    axiosPost.mockRestore();
     await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
@@ -178,7 +179,7 @@ describe('semantic-release lifecycle hooks', () => {
     ).rejects.toThrow(AggregateError);
   });
 
-  test('verifyRelease catches missing template variables and unsupported versions before build/tag (dry-run safe)', async () => {
+  test('verifyRelease aggregates BOTH missing template vars and unsupported CurseForge/Modrinth versions without short-circuiting', async () => {
     mockAllPreflightApis(axiosGet);
 
     const brokenConfig: PluginConfig = {
@@ -192,13 +193,22 @@ describe('semantic-release lifecycle hooks', () => {
       logger: createLogger(),
     } as unknown as VerifyConditionsContext);
 
-    await expect(
-      verifyRelease(brokenConfig, {
+    try {
+      await verifyRelease(brokenConfig, {
         env: fullEnv,
         logger: createLogger(),
         nextRelease: { version: '1.0.0', name: 'v1.0.0', notes: '' },
-      } as unknown as VerifyReleaseContext)
-    ).rejects.toThrow(AggregateError);
+      } as unknown as VerifyReleaseContext);
+      expect.unreachable('Expected verifyRelease to aggregate all errors');
+    } catch (caught) {
+      expect(caught).toBeInstanceOf(AggregateError);
+      const errors = (caught as AggregateError).errors as PluginError[];
+      const codes = new Set(errors.map((e) => e.code));
+      expect(codes.has('EMISSINGTEMPLATEVAR')).toBe(true);
+      expect(codes.has('ECURSEFORGEVERSION')).toBe(true);
+      expect(codes.has('EMODRINTHVERSION')).toBe(true);
+      expect(errors.every((e) => e.message.startsWith('['))).toBe(true);
+    }
   });
 
   test('prepare validates built files before git push when verify_files_in_prepare is enabled', async () => {
@@ -328,16 +338,28 @@ describe('semantic-release lifecycle hooks', () => {
     expect(axiosPost).toHaveBeenCalledTimes(0);
   });
 
-  test('publish isolates CurseForge failures so Modrinth still publishes and reports recovery summary', async () => {
+  test('publish isolates CurseForge failures and surfaces live primary file URL when secondary CurseForge file fails', async () => {
     mockAllPreflightApis(axiosGet);
     const dir = await mkdtemp(join(tmpdir(), 'srm-isolate-'));
     tempDirs.push(dir);
     await writeFile(join(dir, 'better_client-fabric-1.0.0.jar'), 'fabric-jar');
+    await writeFile(join(dir, 'better_client-fabric-1.0.0-sources.jar'), 'fabric-sources');
     await writeFile(join(dir, 'better_client-neoforge-1.0.0.jar'), 'neoforge-jar');
 
+    const multiFileConfig: PluginConfig = {
+      ...fullConfig,
+      glob: 'better_client-${loader}-${nextRelease.version}*.jar',
+      primary_file_glob: 'better_client-${loader}-${nextRelease.version}.jar',
+    };
+
+    let cfCalls = 0;
     let mrIdx = 0;
     axiosPost.mockImplementation(async (url: string) => {
       if (url.includes('curseforge.com')) {
+        cfCalls += 1;
+        if (cfCalls === 1) {
+          return { status: 200, data: { id: 555 } };
+        }
         throw new AxiosError('Bad Request', 'ERR_BAD_REQUEST', undefined, undefined, {
           status: 400,
           statusText: 'Bad Request',
@@ -355,18 +377,18 @@ describe('semantic-release lifecycle hooks', () => {
     const logger = createLogger(logs, [], errors);
     const nextRelease = { version: '1.0.0', name: 'v1.0.0', notes: 'notes' };
 
-    await verifyConditions(fullConfig, {
+    await verifyConditions(multiFileConfig, {
       env: fullEnv,
       logger,
     } as unknown as VerifyConditionsContext);
-    await verifyRelease(fullConfig, {
+    await verifyRelease(multiFileConfig, {
       env: fullEnv,
       logger,
       nextRelease,
     } as unknown as VerifyReleaseContext);
 
     try {
-      await publish(fullConfig, {
+      await publish(multiFileConfig, {
         cwd: dir,
         env: fullEnv,
         logger,
@@ -380,11 +402,13 @@ describe('semantic-release lifecycle hooks', () => {
       expect(thrown.every((e) => e instanceof PluginError && e.semanticRelease)).toBe(true);
     }
 
-    // Modrinth still succeeded for BOTH strategies despite CurseForge failing!
+    // Modrinth still succeeded for BOTH strategies, AND live CurseForge primary file 555 is reported!
     expect(mrIdx).toBe(2);
-    expect(errors.join('\n')).toContain('Succeeded uploads');
-    expect(errors.join('\n')).toContain('mr-1');
-    expect(errors.join('\n')).toContain('mr-2');
+    const errorSummary = errors.join('\n');
+    expect(errorSummary).toContain('Succeeded uploads');
+    expect(errorSummary).toContain('/files/555');
+    expect(errorSummary).toContain('mr-1');
+    expect(errorSummary).toContain('mr-2');
   });
 
   test('returns false when no platforms are enabled (skip_missing_token: true)', async () => {

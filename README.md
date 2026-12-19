@@ -25,7 +25,7 @@ npm install --save-dev semantic-release-minecraft
 
 The plugin configuration is passed via semantic-release's config (e.g., `.releaserc.json`). Below is a detailed explanation of the configuration options, grouped by scope.
 
-If you don't want to read through the full reference, jump directly to [Configuration Reference](#️-configuration-reference).
+If you don't want to read through the full reference, jump directly to [Configuration Reference](#-configuration-reference).
 
 ---
 
@@ -44,7 +44,7 @@ CurseForge needs both secrets:
 - [`CURSEFORGE_API_KEY`](https://console.curseforge.com/?#/api-keys) verifies the project and looks up game versions.
 - [`CURSEFORGE_TOKEN`](https://www.curseforge.com/account/api-tokens) uploads files.
 
-[`MODRINTH_TOKEN`](https://modrinth.com/settings/pats) is shown only once. Save it when you create it.
+[`MODRINTH_TOKEN`](https://modrinth.com/settings/pats) is shown only once. Save it when you create it. Grant the `VERSION_CREATE` scope (and optionally `USER_READ` to enable token preflight verification during `verifyConditions`).
 
 By default, if a platform has a configured `project_id` in `.releaserc.json` but its CI secret(s) are missing, `verifyConditions` will fail fast instead of silently skipping publishing. Set `"skip_missing_token": true` if you intentionally want missing tokens to skip that platform.
 

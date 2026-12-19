@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -79,13 +79,18 @@ function makePublishContext(
 }
 
 describe('CurseForge client', () => {
-  const axiosGet = spyOn(axios, 'get');
-  const axiosPost = spyOn(axios, 'post');
+  let axiosGet: ReturnType<typeof spyOn>;
+  let axiosPost: ReturnType<typeof spyOn>;
   const tempDirs: string[] = [];
 
+  beforeEach(() => {
+    axiosGet = spyOn(axios, 'get');
+    axiosPost = spyOn(axios, 'post');
+  });
+
   afterEach(async () => {
-    axiosGet.mockReset();
-    axiosPost.mockReset();
+    axiosGet.mockRestore();
+    axiosPost.mockRestore();
     await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
@@ -124,12 +129,9 @@ describe('CurseForge client', () => {
       },
     };
 
-    expect(() =>
-      resolveCurseForgeGameVersionIds(map, invalidConfig, context, {}, 'strategy #1')
-    ).toThrow(PluginError);
-
     try {
       resolveCurseForgeGameVersionIds(map, invalidConfig, context, {}, 'strategy #1');
+      expect.unreachable('Expected ECURSEFORGEVERSION error');
     } catch (error) {
       expect(error).toBeInstanceOf(PluginError);
       expect((error as PluginError).code).toBe('ECURSEFORGEVERSION');
@@ -255,25 +257,45 @@ describe('CurseForge client', () => {
 });
 
 describe('Modrinth client', () => {
-  const axiosGet = spyOn(axios, 'get');
-  const axiosPost = spyOn(axios, 'post');
+  let axiosGet: ReturnType<typeof spyOn>;
+  let axiosPost: ReturnType<typeof spyOn>;
   const tempDirs: string[] = [];
 
+  beforeEach(() => {
+    axiosGet = spyOn(axios, 'get');
+    axiosPost = spyOn(axios, 'post');
+  });
+
   afterEach(async () => {
-    axiosGet.mockReset();
-    axiosPost.mockReset();
+    axiosGet.mockRestore();
+    axiosPost.mockRestore();
     await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
-  test('verifies auth/project and tags, rejecting invalid game versions and loaders', async () => {
+  test('verifies auth/project and tags, allowing least-privilege VERSION_CREATE-only PATs with a warning', async () => {
+    const warnings: string[] = [];
     axiosGet
-      .mockResolvedValueOnce({ data: { id: 'user-1', username: 'dev' } })
+      .mockRejectedValueOnce(
+        new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', undefined, undefined, {
+          status: 401,
+          statusText: 'Unauthorized',
+          headers: {},
+          config: { headers: new AxiosHeaders() },
+          data: {
+            error: 'unauthorized',
+            description: 'Incorrect token scopes: missing USER_READ',
+          },
+        })
+      )
       .mockResolvedValueOnce({
         data: { id: 'uWsLN21d', slug: 'better-client-enc', project_type: 'mod' },
       });
 
-    const info = await verifyModrinthAuthAndProject('mr-token', 'uWsLN21d');
+    const info = await verifyModrinthAuthAndProject('mr-token', 'uWsLN21d', {
+      warn: (msg) => warnings.push(msg),
+    });
     expect(info).toEqual({ id: 'uWsLN21d', slug: 'better-client-enc', projectType: 'mod' });
+    expect(warnings.some((w) => w.includes('USER_READ'))).toBe(true);
     expect(axiosGet.mock.calls[0][1]?.headers?.['User-Agent']).toBe(USER_AGENT);
 
     axiosGet
@@ -281,7 +303,7 @@ describe('Modrinth client', () => {
       .mockResolvedValueOnce({ data: [{ name: 'fabric' }, { name: 'neoforge' }] });
 
     const tags = await fetchModrinthTags();
-    expect(() => validateModrinthVersionFields(tags, ['26.2'], ['fabric'])).not.toThrow();
+    expect(() => validateModrinthVersionFields(tags, ['26.2'], ['Fabric'])).not.toThrow();
     expect(() => validateModrinthVersionFields(tags, ['99.9'], ['unknown-loader'])).toThrow(
       PluginError
     );
@@ -313,11 +335,13 @@ describe('Modrinth client', () => {
     });
   });
 
-  test('keeps nextRelease.notes verbatim and surfaces 403/422 Modrinth error descriptions', async () => {
+  test('normalizes loader casing, preserves nextRelease.notes verbatim, and publishes multi-file versions', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'mr-client-'));
     tempDirs.push(dir);
     const primary = join(dir, 'mod.jar');
+    const sources = join(dir, 'mod-sources.jar');
     await writeFile(primary, 'jar-data');
+    await writeFile(sources, 'sources-data');
 
     const context = makePublishContext('chore: keep ${literal} untouched');
     const config: PluginConfig = {
@@ -329,17 +353,39 @@ describe('Modrinth client', () => {
       },
     };
 
-    const payload = await buildModrinthVersionData(
-      config,
+    const payload = await buildModrinthVersionData({
+      pluginConfig: config,
       context,
-      { loader: 'fabric' },
-      ['file-0'],
-      'file-0',
-      'mr-token',
-      new Map()
-    );
+      strategy: { loader: 'Fabric' },
+      filePartNames: ['file-0', 'file-1'],
+      primaryFilePartName: 'file-0',
+      token: 'mr-token',
+      slugCache: new Map(),
+    });
     expect(payload.changelog).toBe('chore: keep ${literal} untouched');
-    expect(payload.version_number).toBe('1.2.3+fabric');
+    expect(payload.loaders).toEqual(['fabric']);
+    expect(payload.primary_file).toBe('file-0');
+    expect(payload.file_parts).toEqual(['file-0', 'file-1']);
+
+    axiosPost.mockResolvedValueOnce({
+      status: 200,
+      data: { id: 'ver-99', project_id: 'uWsLN21d' },
+    });
+
+    const published = await publishToModrinth({
+      pluginConfig: config,
+      context,
+      strategy: { loader: 'Fabric' },
+      files: { files: [primary, sources], primaryFile: primary },
+      slugCache: new Map(),
+      projectInfo: { id: 'uWsLN21d', slug: 'better-client-enc', projectType: 'mod' },
+    });
+
+    expect(published).toEqual({
+      id: 'ver-99',
+      url: 'https://modrinth.com/project/better-client-enc/version/ver-99',
+    });
+    expect(axiosPost.mock.calls[0][2]?.headers?.['User-Agent']).toBe(USER_AGENT);
 
     axiosPost.mockRejectedValueOnce(
       new AxiosError('Forbidden', 'ERR_BAD_REQUEST', undefined, undefined, {

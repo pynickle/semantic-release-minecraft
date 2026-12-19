@@ -58,9 +58,12 @@ function getRetryDelayMs(
   if (axios.isAxiosError(error) && error.response?.status === 429) {
     const retryAfterHeader = error.response.headers?.['retry-after'];
     if (retryAfterHeader !== undefined) {
-      const seconds = Number(retryAfterHeader);
-      if (Number.isFinite(seconds) && seconds >= 0) {
-        return Math.min(seconds * 1000, maxDelayMs);
+      const trimmed = String(retryAfterHeader).trim();
+      if (trimmed.length > 0) {
+        const seconds = Number(trimmed);
+        if (Number.isFinite(seconds) && seconds >= 0) {
+          return Math.min(seconds * 1000, maxDelayMs);
+        }
       }
     }
   }
@@ -93,10 +96,12 @@ export async function requestWithRetry<T>(
 
       const delayMs = getRetryDelayMs(error, attempt, baseDelayMs, maxDelayMs);
       attempt += 1;
-      const notify = logger?.warn ?? logger?.log;
-      notify?.(
-        `${label} failed with transient error, retrying (${attempt}/${maxRetries}) in ${delayMs}ms...`
-      );
+      const message = `${label} failed with transient error, retrying (${attempt}/${maxRetries}) in ${delayMs}ms...`;
+      if (logger?.warn) {
+        logger.warn(message);
+      } else {
+        logger?.log?.(message);
+      }
       await sleep(delayMs);
     }
   }

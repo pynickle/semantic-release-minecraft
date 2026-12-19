@@ -122,8 +122,12 @@ function lookupPath(context: TemplateContext, path: string): unknown {
   return current;
 }
 
+/**
+ * Merges strategy fields over release context while excluding `env` to prevent accidental secret interpolation.
+ */
 export function createTemplateContext(context: object, strategy: Strategy): TemplateContext {
-  return { ...context, ...strategy };
+  const { env: _env, ...safeContext } = context as Record<string, unknown>;
+  return { ...safeContext, ...strategy };
 }
 
 /**
@@ -156,6 +160,13 @@ export function renderTemplate(
         'EMISSINGTEMPLATEVAR',
         `Template variable "${token.path}" is undefined${location}.`,
         `Template: ${template}\nMake sure "${token.path}" is defined in your strategy or semantic-release context.`
+      );
+    }
+    if (typeof value === 'object') {
+      throw new PluginError(
+        'EINVALIDTEMPLATE',
+        `Template variable "${token.path}" resolved to an object instead of a primitive value${location}.`,
+        `Template: ${template}\nReference a nested primitive property instead (e.g. "\${nextRelease.version}").`
       );
     }
     output += String(value);

@@ -9,29 +9,47 @@ import {
 } from '../definitions/plugin-config.js';
 import type {
   CurseForgeConfig,
-  CurseForgeRelationConfig,
   DependencyConfig,
   ModrinthConfig,
   ModrinthDependencyConfig,
   PluginConfig,
+  PublishingPlatform,
   Strategy,
   StrategyCurseForgeOverride,
   StrategyModrinthOverride,
-  TemplateValue,
 } from '../definitions/plugin-config.js';
 import { PluginError, throwAggregated } from '../errors.js';
 import { validateTemplateSyntax } from './template.js';
-import { getStrategies, toArray } from './utils.js';
 
-export interface EnabledPlatforms {
-  curseforge: boolean;
-  modrinth: boolean;
+export interface ResolvedCurseForgeAuth {
+  projectId: string;
+  apiKey: string;
+  token: string;
+}
+
+export interface ResolvedModrinthAuth {
+  projectId: string;
+  token: string;
+}
+
+export interface ResolvedPlatforms {
+  curseforge?: ResolvedCurseForgeAuth;
+  modrinth?: ResolvedModrinthAuth;
 }
 
 export interface EffectiveStrategyConfig {
   dependencies?: DependencyConfig[];
   curseforge?: CurseForgeConfig;
   modrinth?: ModrinthConfig;
+}
+
+const PLATFORM_LABELS: Record<PublishingPlatform, string> = {
+  curseforge: 'CurseForge',
+  modrinth: 'Modrinth',
+};
+
+export function formatPlatformLabel(platform: PublishingPlatform): string {
+  return PLATFORM_LABELS[platform];
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -60,6 +78,22 @@ function validateEnum<T extends string>(
   }
 }
 
+function collectTemplateSyntaxError(
+  template: string,
+  fieldName: string,
+  errors: PluginError[]
+): void {
+  try {
+    validateTemplateSyntax(template, fieldName);
+  } catch (error) {
+    if (error instanceof PluginError) {
+      errors.push(error);
+      return;
+    }
+    throw error;
+  }
+}
+
 function validateTemplateValueField(
   value: unknown,
   fieldName: string,
@@ -68,11 +102,7 @@ function validateTemplateValueField(
   if (value === undefined) return;
 
   if (typeof value === 'string') {
-    try {
-      validateTemplateSyntax(value, fieldName);
-    } catch (error) {
-      if (error instanceof PluginError) errors.push(error);
-    }
+    collectTemplateSyntaxError(value, fieldName, errors);
     return;
   }
 
@@ -87,11 +117,7 @@ function validateTemplateValueField(
         );
         continue;
       }
-      try {
-        validateTemplateSyntax(entry, `${fieldName}[${index}]`);
-      } catch (error) {
-        if (error instanceof PluginError) errors.push(error);
-      }
+      collectTemplateSyntaxError(entry, `${fieldName}[${index}]`, errors);
     }
     return;
   }
@@ -120,16 +146,23 @@ function validateSingleTemplateField(
     return;
   }
 
-  try {
-    validateTemplateSyntax(value, fieldName);
-  } catch (error) {
-    if (error instanceof PluginError) errors.push(error);
-  }
+  collectTemplateSyntaxError(value, fieldName, errors);
 }
 
 function validateJavaVersions(value: unknown, fieldName: string, errors: PluginError[]): void {
   if (value === undefined) return;
-  const items = toArray(value as number | number[]);
+  if (value === null) {
+    errors.push(
+      new PluginError(
+        'EINVALIDCONFIG',
+        `Invalid "${fieldName}": null.`,
+        'Expected a positive integer Java version or array of positive integers (e.g. 17, 21, 25).'
+      )
+    );
+    return;
+  }
+
+  const items = Array.isArray(value) ? value : [value];
   for (const [index, version] of items.entries()) {
     if (typeof version !== 'number' || !Number.isInteger(version) || version <= 0) {
       errors.push(
@@ -143,23 +176,34 @@ function validateJavaVersions(value: unknown, fieldName: string, errors: PluginE
   }
 }
 
+function validateObjectArray(
+  items: unknown,
+  fieldName: string,
+  errors: PluginError[],
+  validateItem: (item: Record<string, unknown>, itemPath: string) => void
+): void {
+  if (items === undefined) return;
+  if (!Array.isArray(items)) {
+    errors.push(new PluginError('EINVALIDCONFIG', `Invalid "${fieldName}": expected an array.`));
+    return;
+  }
+
+  for (const [index, entry] of items.entries()) {
+    const itemPath = `${fieldName}[${index}]`;
+    if (!isPlainObject(entry)) {
+      errors.push(new PluginError('EINVALIDCONFIG', `Invalid "${itemPath}": expected an object.`));
+      continue;
+    }
+    validateItem(entry, itemPath);
+  }
+}
+
 function validateGlobalDependencies(
   dependencies: unknown,
   fieldName: string,
   errors: PluginError[]
 ): void {
-  if (dependencies === undefined) return;
-  if (!Array.isArray(dependencies)) {
-    errors.push(new PluginError('EINVALIDCONFIG', `Invalid "${fieldName}": expected an array.`));
-    return;
-  }
-
-  for (const [index, dep] of dependencies.entries()) {
-    const itemPath = `${fieldName}[${index}]`;
-    if (!isPlainObject(dep)) {
-      errors.push(new PluginError('EINVALIDCONFIG', `Invalid "${itemPath}": expected an object.`));
-      continue;
-    }
+  validateObjectArray(dependencies, fieldName, errors, (dep, itemPath) => {
     if (!isNonEmptyString(dep.slug)) {
       errors.push(
         new PluginError(
@@ -179,7 +223,7 @@ function validateGlobalDependencies(
     } else {
       validateEnum(dep.type, GLOBAL_DEPENDENCY_TYPES, `${itemPath}.type`, errors);
     }
-  }
+  });
 }
 
 function validateCurseForgeRelations(
@@ -187,18 +231,7 @@ function validateCurseForgeRelations(
   fieldName: string,
   errors: PluginError[]
 ): void {
-  if (relations === undefined) return;
-  if (!Array.isArray(relations)) {
-    errors.push(new PluginError('EINVALIDCONFIG', `Invalid "${fieldName}": expected an array.`));
-    return;
-  }
-
-  for (const [index, relation] of relations.entries()) {
-    const itemPath = `${fieldName}[${index}]`;
-    if (!isPlainObject(relation)) {
-      errors.push(new PluginError('EINVALIDCONFIG', `Invalid "${itemPath}": expected an object.`));
-      continue;
-    }
+  validateObjectArray(relations, fieldName, errors, (relation, itemPath) => {
     if (!isNonEmptyString(relation.slug)) {
       errors.push(
         new PluginError(
@@ -226,7 +259,7 @@ function validateCurseForgeRelations(
     } else {
       validateEnum(relation.type, CURSEFORGE_RELATION_TYPES, `${itemPath}.type`, errors);
     }
-  }
+  });
 }
 
 function validateModrinthDependencies(
@@ -234,20 +267,26 @@ function validateModrinthDependencies(
   fieldName: string,
   errors: PluginError[]
 ): void {
-  if (dependencies === undefined) return;
-  if (!Array.isArray(dependencies)) {
-    errors.push(new PluginError('EINVALIDCONFIG', `Invalid "${fieldName}": expected an array.`));
-    return;
-  }
-
-  for (const [index, dep] of dependencies.entries()) {
-    const itemPath = `${fieldName}[${index}]`;
-    if (!isPlainObject(dep)) {
-      errors.push(new PluginError('EINVALIDCONFIG', `Invalid "${itemPath}": expected an object.`));
-      continue;
-    }
+  validateObjectArray(dependencies, fieldName, errors, (dep, itemPath) => {
     const typedDep = dep as Partial<ModrinthDependencyConfig>;
-    if (!typedDep.project_id && !typedDep.version_id && !typedDep.file_name) {
+    const identifierFields = ['project_id', 'version_id', 'file_name'] as const;
+
+    for (const field of identifierFields) {
+      if (dep[field] !== undefined && !isNonEmptyString(dep[field])) {
+        errors.push(
+          new PluginError(
+            'EINVALIDCONFIG',
+            `Invalid "${itemPath}.${field}": expected a non-empty string.`
+          )
+        );
+      }
+    }
+
+    if (
+      !isNonEmptyString(typedDep.project_id) &&
+      !isNonEmptyString(typedDep.version_id) &&
+      !isNonEmptyString(typedDep.file_name)
+    ) {
       errors.push(
         new PluginError(
           'EINVALIDCONFIG',
@@ -255,6 +294,7 @@ function validateModrinthDependencies(
         )
       );
     }
+
     if (dep.dependency_type === undefined) {
       errors.push(
         new PluginError(
@@ -271,12 +311,43 @@ function validateModrinthDependencies(
         errors
       );
     }
+  });
+}
+
+function validatePlatformProjectId(
+  block: Record<string, unknown>,
+  prefix: string,
+  isStrategyOverride: boolean,
+  errors: PluginError[]
+): void {
+  if (isStrategyOverride) {
+    if ('project_id' in block && block.project_id !== undefined) {
+      errors.push(
+        new PluginError(
+          'EINVALIDCONFIG',
+          `"${prefix}.project_id" cannot be overridden inside a strategy.`,
+          'Configure "project_id" at the top-level platform block instead.'
+        )
+      );
+    }
+    return;
+  }
+
+  if (!isNonEmptyString(block.project_id)) {
+    errors.push(
+      new PluginError(
+        'EINVALIDCONFIG',
+        `Invalid "${prefix}.project_id": expected a non-empty string, got ${JSON.stringify(block.project_id)}.`,
+        'Wrap numeric CurseForge project IDs in quotes (e.g. "1250626").'
+      )
+    );
   }
 }
 
 function validateCurseForgeBlock(
   block: StrategyCurseForgeOverride | CurseForgeConfig | undefined,
   prefix: string,
+  isStrategyOverride: boolean,
   errors: PluginError[]
 ): void {
   if (block === undefined) return;
@@ -285,6 +356,7 @@ function validateCurseForgeBlock(
     return;
   }
 
+  validatePlatformProjectId(block, prefix, isStrategyOverride, errors);
   validateTemplateValueField(block.game_versions, `${prefix}.game_versions`, errors);
   validateTemplateValueField(block.mod_loaders, `${prefix}.mod_loaders`, errors);
   validateTemplateValueField(block.environments, `${prefix}.environments`, errors);
@@ -315,6 +387,7 @@ function validateCurseForgeBlock(
 function validateModrinthBlock(
   block: StrategyModrinthOverride | ModrinthConfig | undefined,
   prefix: string,
+  isStrategyOverride: boolean,
   errors: PluginError[]
 ): void {
   if (block === undefined) return;
@@ -323,6 +396,7 @@ function validateModrinthBlock(
     return;
   }
 
+  validatePlatformProjectId(block, prefix, isStrategyOverride, errors);
   validateTemplateValueField(block.game_versions, `${prefix}.game_versions`, errors);
   validateTemplateValueField(block.mod_loaders, `${prefix}.mod_loaders`, errors);
   validateTemplateValueField(block.glob, `${prefix}.glob`, errors);
@@ -345,15 +419,19 @@ function collectPlatformAuthErrors(
   pluginConfig: PluginConfig,
   env: Record<string, string | undefined>,
   errors: PluginError[]
-): EnabledPlatforms {
+): ResolvedPlatforms {
   const skipMissingToken = Boolean(pluginConfig.skip_missing_token);
-  const hasCurseForgeConfig = isNonEmptyString(pluginConfig.curseforge?.project_id);
-  const hasCurseForgeApiKey = isNonEmptyString(env.CURSEFORGE_API_KEY);
-  const hasCurseForgeToken = isNonEmptyString(env.CURSEFORGE_TOKEN);
+  const curseforgeProjectId = isNonEmptyString(pluginConfig.curseforge?.project_id)
+    ? pluginConfig.curseforge!.project_id.trim()
+    : undefined;
+  const curseforgeApiKey = isNonEmptyString(env.CURSEFORGE_API_KEY)
+    ? env.CURSEFORGE_API_KEY
+    : undefined;
+  const curseforgeToken = isNonEmptyString(env.CURSEFORGE_TOKEN) ? env.CURSEFORGE_TOKEN : undefined;
 
-  let curseforgeEnabled = false;
-  if (hasCurseForgeApiKey || hasCurseForgeToken) {
-    if (!hasCurseForgeConfig) {
+  let curseforge: ResolvedCurseForgeAuth | undefined;
+  if (curseforgeApiKey || curseforgeToken) {
+    if (!curseforgeProjectId && pluginConfig.curseforge === undefined) {
       errors.push(
         new PluginError(
           'EMISSINGPROJECTID',
@@ -362,7 +440,7 @@ function collectPlatformAuthErrors(
         )
       );
     }
-    if (!hasCurseForgeApiKey) {
+    if (!curseforgeApiKey) {
       errors.push(
         new PluginError(
           'EMISSINGTOKEN',
@@ -371,7 +449,7 @@ function collectPlatformAuthErrors(
         )
       );
     }
-    if (!hasCurseForgeToken) {
+    if (!curseforgeToken) {
       errors.push(
         new PluginError(
           'EMISSINGTOKEN',
@@ -380,8 +458,14 @@ function collectPlatformAuthErrors(
         )
       );
     }
-    curseforgeEnabled = hasCurseForgeConfig && hasCurseForgeApiKey && hasCurseForgeToken;
-  } else if (hasCurseForgeConfig && !skipMissingToken) {
+    if (curseforgeProjectId && curseforgeApiKey && curseforgeToken) {
+      curseforge = {
+        projectId: curseforgeProjectId,
+        apiKey: curseforgeApiKey,
+        token: curseforgeToken,
+      };
+    }
+  } else if (curseforgeProjectId && !skipMissingToken) {
     errors.push(
       new PluginError(
         'EMISSINGTOKEN',
@@ -391,12 +475,14 @@ function collectPlatformAuthErrors(
     );
   }
 
-  const hasModrinthConfig = isNonEmptyString(pluginConfig.modrinth?.project_id);
-  const hasModrinthToken = isNonEmptyString(env.MODRINTH_TOKEN);
+  const modrinthProjectId = isNonEmptyString(pluginConfig.modrinth?.project_id)
+    ? pluginConfig.modrinth!.project_id.trim()
+    : undefined;
+  const modrinthToken = isNonEmptyString(env.MODRINTH_TOKEN) ? env.MODRINTH_TOKEN : undefined;
 
-  let modrinthEnabled = false;
-  if (hasModrinthToken) {
-    if (!hasModrinthConfig) {
+  let modrinth: ResolvedModrinthAuth | undefined;
+  if (modrinthToken) {
+    if (!modrinthProjectId && pluginConfig.modrinth === undefined) {
       errors.push(
         new PluginError(
           'EMISSINGPROJECTID',
@@ -405,8 +491,13 @@ function collectPlatformAuthErrors(
         )
       );
     }
-    modrinthEnabled = hasModrinthConfig;
-  } else if (hasModrinthConfig && !skipMissingToken) {
+    if (modrinthProjectId) {
+      modrinth = {
+        projectId: modrinthProjectId,
+        token: modrinthToken,
+      };
+    }
+  } else if (modrinthProjectId && !skipMissingToken) {
     errors.push(
       new PluginError(
         'EMISSINGTOKEN',
@@ -416,25 +507,35 @@ function collectPlatformAuthErrors(
     );
   }
 
-  return {
-    curseforge: curseforgeEnabled,
-    modrinth: modrinthEnabled,
-  };
+  return { curseforge, modrinth };
 }
 
 export function resolveEnabledPlatforms(
   pluginConfig: PluginConfig,
   env: Record<string, string | undefined>
-): EnabledPlatforms {
-  const hasCurseForgeConfig = isNonEmptyString(pluginConfig.curseforge?.project_id);
-  const hasCurseForgeSecrets =
-    isNonEmptyString(env.CURSEFORGE_API_KEY) && isNonEmptyString(env.CURSEFORGE_TOKEN);
-  const hasModrinthConfig = isNonEmptyString(pluginConfig.modrinth?.project_id);
-  const hasModrinthSecret = isNonEmptyString(env.MODRINTH_TOKEN);
+): ResolvedPlatforms {
+  const curseforgeProjectId = isNonEmptyString(pluginConfig.curseforge?.project_id)
+    ? pluginConfig.curseforge!.project_id.trim()
+    : undefined;
+  const curseforgeApiKey = isNonEmptyString(env.CURSEFORGE_API_KEY)
+    ? env.CURSEFORGE_API_KEY
+    : undefined;
+  const curseforgeToken = isNonEmptyString(env.CURSEFORGE_TOKEN) ? env.CURSEFORGE_TOKEN : undefined;
+
+  const modrinthProjectId = isNonEmptyString(pluginConfig.modrinth?.project_id)
+    ? pluginConfig.modrinth!.project_id.trim()
+    : undefined;
+  const modrinthToken = isNonEmptyString(env.MODRINTH_TOKEN) ? env.MODRINTH_TOKEN : undefined;
 
   return {
-    curseforge: hasCurseForgeConfig && hasCurseForgeSecrets,
-    modrinth: hasModrinthConfig && hasModrinthSecret,
+    curseforge:
+      curseforgeProjectId && curseforgeApiKey && curseforgeToken
+        ? { projectId: curseforgeProjectId, apiKey: curseforgeApiKey, token: curseforgeToken }
+        : undefined,
+    modrinth:
+      modrinthProjectId && modrinthToken
+        ? { projectId: modrinthProjectId, token: modrinthToken }
+        : undefined,
   };
 }
 
@@ -444,10 +545,10 @@ export function resolveEnabledPlatforms(
 export function validatePluginConfig(
   pluginConfig: PluginConfig,
   env: Record<string, string | undefined>
-): EnabledPlatforms {
+): ResolvedPlatforms {
   const errors: PluginError[] = [];
 
-  const enabledPlatforms = collectPlatformAuthErrors(pluginConfig, env, errors);
+  const resolvedPlatforms = collectPlatformAuthErrors(pluginConfig, env, errors);
 
   validateEnum(pluginConfig.release_type, RELEASE_TYPES, 'release_type', errors);
   validateTemplateValueField(pluginConfig.game_versions, 'game_versions', errors);
@@ -457,8 +558,8 @@ export function validatePluginConfig(
   validateTemplateValueField(pluginConfig.primary_file_glob, 'primary_file_glob', errors);
   validateGlobalDependencies(pluginConfig.dependencies, 'dependencies', errors);
 
-  validateCurseForgeBlock(pluginConfig.curseforge, 'curseforge', errors);
-  validateModrinthBlock(pluginConfig.modrinth, 'modrinth', errors);
+  validateCurseForgeBlock(pluginConfig.curseforge, 'curseforge', false, errors);
+  validateModrinthBlock(pluginConfig.modrinth, 'modrinth', false, errors);
 
   if (pluginConfig.strategies !== undefined) {
     if (!Array.isArray(pluginConfig.strategies) || pluginConfig.strategies.length === 0) {
@@ -479,8 +580,8 @@ export function validatePluginConfig(
           continue;
         }
         validateGlobalDependencies(strategy.dependencies, `${prefix}.dependencies`, errors);
-        validateCurseForgeBlock(strategy.curseforge, `${prefix}.curseforge`, errors);
-        validateModrinthBlock(strategy.modrinth, `${prefix}.modrinth`, errors);
+        validateCurseForgeBlock(strategy.curseforge, `${prefix}.curseforge`, true, errors);
+        validateModrinthBlock(strategy.modrinth, `${prefix}.modrinth`, true, errors);
       }
     }
   }
@@ -489,11 +590,12 @@ export function validatePluginConfig(
     throwAggregated(errors, 'Invalid semantic-release-minecraft configuration');
   }
 
-  return enabledPlatforms;
+  return resolvedPlatforms;
 }
 
 /**
- * Merges global configuration with strategy-level dependencies and platform overrides.
+ * Merges global configuration with strategy-level dependencies and platform overrides,
+ * preserving top-level `project_id` so strategies cannot diverge it.
  */
 export function resolveEffectiveStrategyConfig(
   pluginConfig: PluginConfig,
@@ -510,6 +612,7 @@ export function resolveEffectiveStrategyConfig(
     ? {
         ...pluginConfig.curseforge,
         ...strategy.curseforge,
+        project_id: pluginConfig.curseforge.project_id,
       }
     : undefined;
 
@@ -517,6 +620,7 @@ export function resolveEffectiveStrategyConfig(
     ? {
         ...pluginConfig.modrinth,
         ...strategy.modrinth,
+        project_id: pluginConfig.modrinth.project_id,
       }
     : undefined;
 
@@ -533,9 +637,3 @@ export function formatStrategyLabel(strategy: Strategy, index: number): string {
 
   return keys.length > 0 ? `strategy #${index + 1} (${keys.join(', ')})` : `strategy #${index + 1}`;
 }
-
-export function getConfiguredStrategies(pluginConfig: PluginConfig): Strategy[] {
-  return getStrategies(pluginConfig.strategies);
-}
-
-export type { CurseForgeRelationConfig, TemplateValue };

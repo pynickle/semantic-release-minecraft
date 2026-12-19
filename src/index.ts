@@ -11,7 +11,6 @@ import {
   resolveCurseForgeGameVersionIds,
   verifyCurseForgeProject,
 } from './clients/curseforge.js';
-import type { CurseForgeModInfo } from './clients/curseforge.js';
 import {
   fetchModrinthTags,
   publishToModrinth,
@@ -19,18 +18,17 @@ import {
   validateModrinthVersionFields,
   verifyModrinthAuthAndProject,
 } from './clients/modrinth.js';
-import type { ModrinthProjectInfo, ModrinthTagSets } from './clients/modrinth.js';
-import type { CurseForgeGameVersionMap } from './definitions/curseforge.js';
-import type { PluginConfig, PublishingPlatform } from './definitions/plugin-config.js';
+import type { PluginConfig, PublishingPlatform, Strategy } from './definitions/plugin-config.js';
 import { PluginError, throwAggregated } from './errors.js';
+import { getPluginState, resetPluginState } from './state.js';
 import {
+  formatPlatformLabel,
   formatStrategyLabel,
-  getConfiguredStrategies,
   resolveEffectiveStrategyConfig,
   resolveEnabledPlatforms,
   validatePluginConfig,
 } from './utils/config.js';
-import type { EnabledPlatforms } from './utils/config.js';
+import type { ResolvedCurseForgeAuth, ResolvedPlatforms } from './utils/config.js';
 import { resolveAllPublishFiles } from './utils/files.js';
 import {
   createTemplateContext,
@@ -38,6 +36,7 @@ import {
   resolveAndRenderTemplate,
   resolveAndRenderTemplates,
 } from './utils/template.js';
+import { getStrategies } from './utils/utils.js';
 
 export interface PublishResults {
   name: string;
@@ -46,33 +45,9 @@ export interface PublishResults {
   modrinth: Array<{ url: string }>;
 }
 
-interface PreflightState {
-  curseforgeVersionMap?: CurseForgeGameVersionMap;
-  curseforgeModInfo?: CurseForgeModInfo;
-  curseforgeGameVersionIdsByStrategy?: Array<number[]>;
-  modrinthProjectInfo?: ModrinthProjectInfo;
-  modrinthTags?: ModrinthTagSets;
-  modrinthSlugCache: Map<string, string>;
-}
-
-function createPreflightState(): PreflightState {
-  return {
-    modrinthSlugCache: new Map<string, string>(),
-  };
-}
-
-let state: PreflightState = createPreflightState();
-
-/**
- * Resets cached per-run state. Primarily intended for test isolation.
- */
-export function resetPluginState(): void {
-  state = createPreflightState();
-}
-
 function collectModrinthDependencySlugs(pluginConfig: PluginConfig): string[] {
   const slugs = new Set<string>();
-  const strategies = getConfiguredStrategies(pluginConfig);
+  const strategies = getStrategies(pluginConfig.strategies);
 
   for (const strategy of strategies) {
     const effective = resolveEffectiveStrategyConfig(pluginConfig, strategy);
@@ -87,80 +62,88 @@ function collectModrinthDependencySlugs(pluginConfig: PluginConfig): string[] {
   return [...slugs];
 }
 
+function collectTask<T>(
+  promise: Promise<T>,
+  onSuccess: (value: T) => void,
+  errors: Error[]
+): Promise<void> {
+  return promise.then(onSuccess).catch((error: unknown) => {
+    errors.push(error instanceof Error ? error : new Error(String(error)));
+  });
+}
+
 async function ensureCatalogsLoaded(
   pluginConfig: PluginConfig,
-  enabledPlatforms: EnabledPlatforms,
-  env: Record<string, string | undefined>,
+  platforms: ResolvedPlatforms,
   logger: Pick<VerifyConditionsContext['logger'], 'log' | 'warn'>
 ): Promise<Error[]> {
+  const state = getPluginState();
   const tasks: Array<Promise<void>> = [];
   const errors: Error[] = [];
 
-  if (enabledPlatforms.curseforge) {
-    const apiKey = env.CURSEFORGE_API_KEY!;
-    const projectId = pluginConfig.curseforge!.project_id;
+  if (platforms.curseforge) {
+    const { apiKey, projectId } = platforms.curseforge;
 
     if (!state.curseforgeVersionMap) {
       tasks.push(
-        fetchCurseForgeGameVersionMap(apiKey, logger)
-          .then((map) => {
+        collectTask(
+          fetchCurseForgeGameVersionMap(apiKey, logger),
+          (map) => {
             state.curseforgeVersionMap = map;
-          })
-          .catch((error: unknown) => {
-            errors.push(error instanceof Error ? error : new Error(String(error)));
-          })
+          },
+          errors
+        )
       );
     }
 
     if (!state.curseforgeModInfo) {
       tasks.push(
-        verifyCurseForgeProject(apiKey, projectId, logger)
-          .then((info) => {
+        collectTask(
+          verifyCurseForgeProject(apiKey, projectId, logger),
+          (info) => {
             state.curseforgeModInfo = info;
-          })
-          .catch((error: unknown) => {
-            errors.push(error instanceof Error ? error : new Error(String(error)));
-          })
+          },
+          errors
+        )
       );
     }
   }
 
-  if (enabledPlatforms.modrinth) {
-    const token = env.MODRINTH_TOKEN!;
-    const projectId = pluginConfig.modrinth!.project_id;
+  if (platforms.modrinth) {
+    const { token, projectId } = platforms.modrinth;
 
     if (!state.modrinthProjectInfo) {
       tasks.push(
-        verifyModrinthAuthAndProject(token, projectId, logger)
-          .then((info) => {
+        collectTask(
+          verifyModrinthAuthAndProject(token, projectId, logger),
+          (info) => {
             state.modrinthProjectInfo = info;
-          })
-          .catch((error: unknown) => {
-            errors.push(error instanceof Error ? error : new Error(String(error)));
-          })
+          },
+          errors
+        )
       );
     }
 
     if (!state.modrinthTags) {
       tasks.push(
-        fetchModrinthTags(logger)
-          .then((tags) => {
+        collectTask(
+          fetchModrinthTags(logger),
+          (tags) => {
             state.modrinthTags = tags;
-          })
-          .catch((error: unknown) => {
-            errors.push(error instanceof Error ? error : new Error(String(error)));
-          })
+          },
+          errors
+        )
       );
     }
 
     for (const slug of collectModrinthDependencySlugs(pluginConfig)) {
       if (!state.modrinthSlugCache.has(slug)) {
         tasks.push(
-          resolveModrinthProjectIdBySlug(slug, token, state.modrinthSlugCache, logger)
-            .then(() => undefined)
-            .catch((error: unknown) => {
-              errors.push(error instanceof Error ? error : new Error(String(error)));
-            })
+          collectTask(
+            resolveModrinthProjectIdBySlug(slug, token, state.modrinthSlugCache, logger),
+            () => undefined,
+            errors
+          )
         );
       }
     }
@@ -170,81 +153,240 @@ async function ensureCatalogsLoaded(
   return errors;
 }
 
-function validateStrategyTemplates(
+function wrapStrategyError(
+  error: unknown,
+  platform: PublishingPlatform,
+  strategyLabel: string,
+  fallbackCode: 'EPUBLISHFAILED' | 'EINVALIDTEMPLATE' = 'EPUBLISHFAILED'
+): PluginError {
+  const prefix = `[${formatPlatformLabel(platform)} / ${strategyLabel}] `;
+  if (error instanceof PluginError) {
+    const message = error.message.startsWith('[') ? error.message : `${prefix}${error.message}`;
+    return new PluginError(error.code, message, error.details, { cause: error });
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return new PluginError(fallbackCode, `${prefix}${message}`, undefined, { cause: error });
+}
+
+function runFieldCheck<T>(
+  fn: () => T,
+  platform: PublishingPlatform,
+  strategyLabel: string,
+  errors: Error[]
+): T | undefined {
+  try {
+    return fn();
+  } catch (error) {
+    errors.push(wrapStrategyError(error, platform, strategyLabel, 'EINVALIDTEMPLATE'));
+    return undefined;
+  }
+}
+
+function validateStrategyForRelease(
   pluginConfig: PluginConfig,
   context: VerifyReleaseContext,
-  strategyIndex: number,
-  enabledPlatforms: EnabledPlatforms
-): { modrinthVersionNumber?: string; modrinthGameVersions: string[]; modrinthLoaders: string[] } {
-  const strategy = getConfiguredStrategies(pluginConfig)[strategyIndex];
+  strategy: Strategy,
+  strategyLabel: string,
+  platforms: ResolvedPlatforms,
+  errors: Error[]
+): { curseforgeIds?: number[]; modrinthVersionNumber?: string } {
+  const state = getPluginState();
   const effective = resolveEffectiveStrategyConfig(pluginConfig, strategy);
   const templateContext = createTemplateContext(context, strategy);
-
+  let curseforgeIds: number[] | undefined;
   let modrinthVersionNumber: string | undefined;
-  let modrinthGameVersions: string[] = [];
-  let modrinthLoaders: string[] = [];
 
-  if (enabledPlatforms.curseforge && effective.curseforge) {
-    resolveAndRenderTemplate(
-      [effective.curseforge.display_name, pluginConfig.display_name],
-      templateContext,
-      'curseforge.display_name'
+  if (platforms.curseforge && effective.curseforge) {
+    const cf = effective.curseforge;
+    runFieldCheck(
+      () =>
+        resolveAndRenderTemplate(
+          [cf.display_name, pluginConfig.display_name],
+          templateContext,
+          'curseforge.display_name'
+        ),
+      'curseforge',
+      strategyLabel,
+      errors
     );
-    resolveAndRenderTemplates(
-      [effective.curseforge.glob, pluginConfig.glob],
-      templateContext,
-      'curseforge.glob'
+    runFieldCheck(
+      () =>
+        resolveAndRenderTemplates([cf.glob, pluginConfig.glob], templateContext, 'curseforge.glob'),
+      'curseforge',
+      strategyLabel,
+      errors
     );
-    resolveAndRenderTemplates(
-      [effective.curseforge.primary_file_glob, pluginConfig.primary_file_glob],
-      templateContext,
-      'curseforge.primary_file_glob'
+    runFieldCheck(
+      () =>
+        resolveAndRenderTemplates(
+          [cf.primary_file_glob, pluginConfig.primary_file_glob],
+          templateContext,
+          'curseforge.primary_file_glob'
+        ),
+      'curseforge',
+      strategyLabel,
+      errors
     );
-    if (effective.curseforge.changelog) {
-      renderTemplate(effective.curseforge.changelog, templateContext, 'curseforge.changelog');
+    if (cf.changelog) {
+      runFieldCheck(
+        () => renderTemplate(cf.changelog!, templateContext, 'curseforge.changelog'),
+        'curseforge',
+        strategyLabel,
+        errors
+      );
+    }
+
+    if (state.curseforgeVersionMap) {
+      const versionMap = state.curseforgeVersionMap;
+      curseforgeIds = runFieldCheck(
+        () =>
+          resolveCurseForgeGameVersionIds(
+            versionMap,
+            pluginConfig,
+            context,
+            strategy,
+            strategyLabel
+          ),
+        'curseforge',
+        strategyLabel,
+        errors
+      );
     }
   }
 
-  if (enabledPlatforms.modrinth && effective.modrinth) {
-    resolveAndRenderTemplate(
-      [effective.modrinth.display_name, pluginConfig.display_name],
-      templateContext,
-      'modrinth.display_name'
+  if (platforms.modrinth && effective.modrinth) {
+    const mr = effective.modrinth;
+    runFieldCheck(
+      () =>
+        resolveAndRenderTemplate(
+          [mr.display_name, pluginConfig.display_name],
+          templateContext,
+          'modrinth.display_name'
+        ),
+      'modrinth',
+      strategyLabel,
+      errors
     );
-    resolveAndRenderTemplates(
-      [effective.modrinth.glob, pluginConfig.glob],
-      templateContext,
-      'modrinth.glob'
+    runFieldCheck(
+      () =>
+        resolveAndRenderTemplates([mr.glob, pluginConfig.glob], templateContext, 'modrinth.glob'),
+      'modrinth',
+      strategyLabel,
+      errors
     );
-    resolveAndRenderTemplates(
-      [effective.modrinth.primary_file_glob, pluginConfig.primary_file_glob],
-      templateContext,
-      'modrinth.primary_file_glob'
+    runFieldCheck(
+      () =>
+        resolveAndRenderTemplates(
+          [mr.primary_file_glob, pluginConfig.primary_file_glob],
+          templateContext,
+          'modrinth.primary_file_glob'
+        ),
+      'modrinth',
+      strategyLabel,
+      errors
     );
-    if (effective.modrinth.changelog) {
-      renderTemplate(effective.modrinth.changelog, templateContext, 'modrinth.changelog');
+    if (mr.changelog) {
+      runFieldCheck(
+        () => renderTemplate(mr.changelog!, templateContext, 'modrinth.changelog'),
+        'modrinth',
+        strategyLabel,
+        errors
+      );
     }
-    modrinthVersionNumber =
-      resolveAndRenderTemplate(
-        [effective.modrinth.version_number],
-        templateContext,
-        'modrinth.version_number'
-      ) ?? context.nextRelease.version;
-    modrinthGameVersions =
-      resolveAndRenderTemplates(
-        [effective.modrinth.game_versions, pluginConfig.game_versions],
-        templateContext,
-        'modrinth.game_versions'
-      ) ?? [];
-    modrinthLoaders =
-      resolveAndRenderTemplates(
-        [effective.modrinth.mod_loaders, pluginConfig.mod_loaders],
-        templateContext,
-        'modrinth.mod_loaders'
-      ) ?? [];
+
+    modrinthVersionNumber = runFieldCheck(
+      () =>
+        resolveAndRenderTemplate([mr.version_number], templateContext, 'modrinth.version_number') ??
+        context.nextRelease.version,
+      'modrinth',
+      strategyLabel,
+      errors
+    );
+
+    const modrinthGameVersions = runFieldCheck(
+      () =>
+        resolveAndRenderTemplates(
+          [mr.game_versions, pluginConfig.game_versions],
+          templateContext,
+          'modrinth.game_versions'
+        ) ?? [],
+      'modrinth',
+      strategyLabel,
+      errors
+    );
+    const modrinthLoaders = runFieldCheck(
+      () =>
+        resolveAndRenderTemplates(
+          [mr.mod_loaders, pluginConfig.mod_loaders],
+          templateContext,
+          'modrinth.mod_loaders'
+        ) ?? [],
+      'modrinth',
+      strategyLabel,
+      errors
+    );
+
+    if (state.modrinthTags && modrinthGameVersions && modrinthLoaders) {
+      const tags = state.modrinthTags;
+      runFieldCheck(
+        () =>
+          validateModrinthVersionFields(tags, modrinthGameVersions, modrinthLoaders, strategyLabel),
+        'modrinth',
+        strategyLabel,
+        errors
+      );
+    }
   }
 
-  return { modrinthVersionNumber, modrinthGameVersions, modrinthLoaders };
+  return { curseforgeIds, modrinthVersionNumber };
+}
+
+async function ensureCurseForgeVersionIds(
+  pluginConfig: PluginConfig,
+  context: PrepareContext | PublishContext,
+  curseforgeAuth: ResolvedCurseForgeAuth,
+  stepName: string
+): Promise<Array<number[]>> {
+  const state = getPluginState();
+  if (state.curseforgeGameVersionIdsByStrategy) {
+    return state.curseforgeGameVersionIdsByStrategy;
+  }
+
+  const catalogErrors = await ensureCatalogsLoaded(
+    pluginConfig,
+    { curseforge: curseforgeAuth },
+    context.logger
+  );
+  if (catalogErrors.length > 0) {
+    throwAggregated(catalogErrors, `Failed to load CurseForge metadata during ${stepName}`);
+  }
+
+  const versionMap = state.curseforgeVersionMap;
+  if (!versionMap) {
+    throw new PluginError('ECURSEFORGEVERSION', 'CurseForge game version catalog is unavailable.');
+  }
+
+  const strategies = getStrategies(pluginConfig.strategies);
+  const errors: Error[] = [];
+  const idsByStrategy: Array<number[]> = [];
+
+  for (const [index, strategy] of strategies.entries()) {
+    const label = formatStrategyLabel(strategy, index);
+    const ids = runFieldCheck(
+      () => resolveCurseForgeGameVersionIds(versionMap, pluginConfig, context, strategy, label),
+      'curseforge',
+      label,
+      errors
+    );
+    if (ids) idsByStrategy.push(ids);
+  }
+
+  if (errors.length > 0) {
+    throwAggregated(errors, `Failed to resolve CurseForge game versions during ${stepName}`);
+  }
+
+  state.curseforgeGameVersionIdsByStrategy = idsByStrategy;
+  return idsByStrategy;
 }
 
 /**
@@ -258,14 +400,14 @@ export async function verifyConditions(
   resetPluginState();
   const { env, logger } = context;
 
-  const enabledPlatforms = validatePluginConfig(pluginConfig, env);
-  if (!enabledPlatforms.curseforge && !enabledPlatforms.modrinth) {
+  const platforms = validatePluginConfig(pluginConfig, env);
+  if (!platforms.curseforge && !platforms.modrinth) {
     logger.log('No Minecraft publishing platforms are enabled; skipping platform verification.');
     return;
   }
 
   logger.log('Verifying Minecraft publishing platform credentials, projects, and metadata...');
-  const remoteErrors = await ensureCatalogsLoaded(pluginConfig, enabledPlatforms, env, logger);
+  const remoteErrors = await ensureCatalogsLoaded(pluginConfig, platforms, logger);
   if (remoteErrors.length > 0) {
     throwAggregated(remoteErrors, 'Platform preflight verification failed');
   }
@@ -280,57 +422,44 @@ export async function verifyRelease(
   context: VerifyReleaseContext
 ): Promise<void> {
   const { env, logger } = context;
-  const enabledPlatforms = validatePluginConfig(pluginConfig, env);
+  const platforms = validatePluginConfig(pluginConfig, env);
 
-  if (!enabledPlatforms.curseforge && !enabledPlatforms.modrinth) {
+  if (!platforms.curseforge && !platforms.modrinth) {
     return;
   }
 
-  const catalogErrors = await ensureCatalogsLoaded(pluginConfig, enabledPlatforms, env, logger);
+  const catalogErrors = await ensureCatalogsLoaded(pluginConfig, platforms, logger);
   if (catalogErrors.length > 0) {
     throwAggregated(catalogErrors, 'Platform metadata loading failed during verifyRelease');
   }
 
-  const strategies = getConfiguredStrategies(pluginConfig);
+  const strategies = getStrategies(pluginConfig.strategies);
   const errors: Error[] = [];
   const resolvedCurseForgeIds: Array<number[]> = [];
   const seenModrinthVersions = new Set<string>();
 
   for (const [index, strategy] of strategies.entries()) {
     const label = formatStrategyLabel(strategy, index);
-    try {
-      const rendered = validateStrategyTemplates(pluginConfig, context, index, enabledPlatforms);
+    const validated = validateStrategyForRelease(
+      pluginConfig,
+      context,
+      strategy,
+      label,
+      platforms,
+      errors
+    );
 
-      if (enabledPlatforms.curseforge && state.curseforgeVersionMap) {
-        const versionIds = resolveCurseForgeGameVersionIds(
-          state.curseforgeVersionMap,
-          pluginConfig,
-          context,
-          strategy,
-          label
+    if (validated.curseforgeIds) {
+      resolvedCurseForgeIds.push(validated.curseforgeIds);
+    }
+
+    if (validated.modrinthVersionNumber) {
+      if (seenModrinthVersions.has(validated.modrinthVersionNumber)) {
+        logger.warn(
+          `Duplicate Modrinth version_number "${validated.modrinthVersionNumber}" across strategies (${label}). Consider distinguishing strategies with e.g. "\${nextRelease.version}+\${loader}".`
         );
-        resolvedCurseForgeIds.push(versionIds);
       }
-
-      if (enabledPlatforms.modrinth && state.modrinthTags) {
-        validateModrinthVersionFields(
-          state.modrinthTags,
-          rendered.modrinthGameVersions,
-          rendered.modrinthLoaders,
-          label
-        );
-
-        if (rendered.modrinthVersionNumber) {
-          if (seenModrinthVersions.has(rendered.modrinthVersionNumber)) {
-            logger.warn(
-              `Duplicate Modrinth version_number "${rendered.modrinthVersionNumber}" across strategies (${label}). Consider distinguishing strategies with e.g. "\${nextRelease.version}+\${loader}".`
-            );
-          }
-          seenModrinthVersions.add(rendered.modrinthVersionNumber);
-        }
-      }
-    } catch (error) {
-      errors.push(error instanceof Error ? error : new Error(String(error)));
+      seenModrinthVersions.add(validated.modrinthVersionNumber);
     }
   }
 
@@ -338,8 +467,8 @@ export async function verifyRelease(
     throwAggregated(errors, 'Release verification failed for one or more strategies');
   }
 
-  if (enabledPlatforms.curseforge) {
-    state.curseforgeGameVersionIdsByStrategy = resolvedCurseForgeIds;
+  if (platforms.curseforge) {
+    getPluginState().curseforgeGameVersionIdsByStrategy = resolvedCurseForgeIds;
     const summary = resolvedCurseForgeIds
       .map((ids, idx) => `${formatStrategyLabel(strategies[idx], idx)}: ${ids.length} tag(s)`)
       .join(', ');
@@ -352,33 +481,19 @@ export async function verifyRelease(
  */
 export async function prepare(pluginConfig: PluginConfig, context: PrepareContext): Promise<void> {
   const { env, logger } = context;
-  const enabledPlatforms = resolveEnabledPlatforms(pluginConfig, env);
+  const platforms = resolveEnabledPlatforms(pluginConfig, env);
 
-  if (!enabledPlatforms.curseforge && !enabledPlatforms.modrinth) {
+  if (!platforms.curseforge && !platforms.modrinth) {
     return;
   }
 
-  if (enabledPlatforms.curseforge && !state.curseforgeGameVersionIdsByStrategy) {
-    const catalogErrors = await ensureCatalogsLoaded(pluginConfig, enabledPlatforms, env, logger);
-    if (catalogErrors.length > 0) {
-      throwAggregated(catalogErrors, 'Failed to fetch CurseForge metadata during prepare');
-    }
-
-    const strategies = getConfiguredStrategies(pluginConfig);
-    state.curseforgeGameVersionIdsByStrategy = strategies.map((strategy, index) =>
-      resolveCurseForgeGameVersionIds(
-        state.curseforgeVersionMap!,
-        pluginConfig,
-        context,
-        strategy,
-        formatStrategyLabel(strategy, index)
-      )
-    );
+  if (platforms.curseforge) {
+    await ensureCurseForgeVersionIds(pluginConfig, context, platforms.curseforge, 'prepare');
   }
 
   if (pluginConfig.verify_files_in_prepare) {
     logger.log('Verifying publishable files during prepare...');
-    await resolveAllPublishFiles(pluginConfig, context, enabledPlatforms);
+    await resolveAllPublishFiles(pluginConfig, context, platforms);
   }
 }
 
@@ -395,30 +510,6 @@ function buildReleaseName(results: Pick<PublishResults, 'curseforge' | 'modrinth
   return names.join(' & ');
 }
 
-function toPluginError(
-  error: unknown,
-  platform: PublishingPlatform,
-  strategyLabel: string
-): PluginError {
-  if (error instanceof PluginError) {
-    return new PluginError(
-      error.code,
-      `[${platform} / ${strategyLabel}] ${error.message}`,
-      error.details,
-      { cause: error }
-    );
-  }
-  const message = error instanceof Error ? error.message : String(error);
-  return new PluginError(
-    'EPUBLISHFAILED',
-    `[${platform} / ${strategyLabel}] ${message}`,
-    undefined,
-    {
-      cause: error,
-    }
-  );
-}
-
 function logPartialFailureSummary(
   logger: PublishContext['logger'],
   results: Pick<PublishResults, 'curseforge' | 'modrinth'>,
@@ -429,7 +520,8 @@ function logPartialFailureSummary(
     ...results.modrinth.map((item) => `  - Modrinth: ${item.url}`),
   ];
   const failedLines = failures.map(
-    (failure) => `  - ${failure.platform} (${failure.strategyLabel}): ${failure.error.message}`
+    (failure) =>
+      `  - ${formatPlatformLabel(failure.platform)} (${failure.strategyLabel}): ${failure.error.message}`
   );
 
   const summary = [
@@ -452,41 +544,24 @@ export async function publish(
   context: PublishContext
 ): Promise<PublishResults | false> {
   const { env, logger } = context;
-  const enabledPlatforms = resolveEnabledPlatforms(pluginConfig, env);
+  const platforms = resolveEnabledPlatforms(pluginConfig, env);
 
-  if (!enabledPlatforms.curseforge && !enabledPlatforms.modrinth) {
+  if (!platforms.curseforge && !platforms.modrinth) {
     logger.log(
       'Skipping Minecraft publishing: no platforms have both project configuration and CI tokens.'
     );
     return false;
   }
 
-  const strategies = getConfiguredStrategies(pluginConfig);
+  const state = getPluginState();
+  const strategies = getStrategies(pluginConfig.strategies);
 
-  // Support standalone publish() invocations where verifyConditions/verifyRelease were not run.
-  if (enabledPlatforms.curseforge && !state.curseforgeGameVersionIdsByStrategy) {
-    const catalogErrors = await ensureCatalogsLoaded(
-      pluginConfig,
-      { curseforge: true, modrinth: false },
-      env,
-      logger
-    );
-    if (catalogErrors.length > 0) {
-      throwAggregated(catalogErrors, 'Failed to load CurseForge metadata before publish');
-    }
-    state.curseforgeGameVersionIdsByStrategy = strategies.map((strategy, index) =>
-      resolveCurseForgeGameVersionIds(
-        state.curseforgeVersionMap!,
-        pluginConfig,
-        context,
-        strategy,
-        formatStrategyLabel(strategy, index)
-      )
-    );
-  }
+  const curseforgeIdsByStrategy = platforms.curseforge
+    ? await ensureCurseForgeVersionIds(pluginConfig, context, platforms.curseforge, 'publish')
+    : undefined;
 
   // Validate ALL files across ALL strategies and platforms BEFORE uploading a single byte.
-  const filesByStrategy = await resolveAllPublishFiles(pluginConfig, context, enabledPlatforms);
+  const filesByStrategy = await resolveAllPublishFiles(pluginConfig, context, platforms);
 
   const results: Pick<PublishResults, 'curseforge' | 'modrinth'> = {
     curseforge: [],
@@ -498,27 +573,34 @@ export async function publish(
     const strategyLabel = formatStrategyLabel(strategy, index);
     const strategyFiles = filesByStrategy[index];
 
-    if (enabledPlatforms.curseforge && strategyFiles.curseforge) {
+    if (platforms.curseforge && strategyFiles.curseforge && curseforgeIdsByStrategy) {
+      let recordedPrimary = false;
       try {
         const published = await publishToCurseforge({
           pluginConfig,
           context,
           strategy,
           files: strategyFiles.curseforge,
-          gameVersionIds: state.curseforgeGameVersionIdsByStrategy![index],
+          gameVersionIds: curseforgeIdsByStrategy[index],
           modInfo: state.curseforgeModInfo,
+          onPrimaryUploaded: (primary) => {
+            recordedPrimary = true;
+            results.curseforge.push({ url: primary.url });
+          },
         });
-        results.curseforge.push({ url: published.url });
+        if (!recordedPrimary) {
+          results.curseforge.push({ url: published.url });
+        }
       } catch (error) {
         failures.push({
           platform: 'curseforge',
           strategyLabel,
-          error: toPluginError(error, 'curseforge', strategyLabel),
+          error: wrapStrategyError(error, 'curseforge', strategyLabel),
         });
       }
     }
 
-    if (enabledPlatforms.modrinth && strategyFiles.modrinth) {
+    if (platforms.modrinth && strategyFiles.modrinth) {
       try {
         const published = await publishToModrinth({
           pluginConfig,
@@ -533,7 +615,7 @@ export async function publish(
         failures.push({
           platform: 'modrinth',
           strategyLabel,
-          error: toPluginError(error, 'modrinth', strategyLabel),
+          error: wrapStrategyError(error, 'modrinth', strategyLabel),
         });
       }
     }
