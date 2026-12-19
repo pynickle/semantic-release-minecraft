@@ -5,12 +5,12 @@ import { join, resolve } from 'node:path';
 
 import type { PublishContext } from 'semantic-release';
 
-import { findFilesByGlob, findGlobMatches } from '../src/utils/glob-utils.js';
+import { findFilesByGlob, findGlobMatches } from '../src/utils/files.js';
 import {
   createTemplateContext,
   resolveAndRenderTemplate,
   resolveAndRenderTemplates,
-} from '../src/utils/template-utils.js';
+} from '../src/utils/template.js';
 import { getStrategies, toArray } from '../src/utils/utils.js';
 
 describe('array and strategy normalization', () => {
