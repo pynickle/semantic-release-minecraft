@@ -1,3 +1,9 @@
+## [2.5.3](https://github.com/pynickle/semantic-release-minecraft/compare/v2.5.2...v2.5.3) (2026-12-20)
+
+### 🔧 Miscellaneous Changes
+
+* **deps:** update dependency conventional-changelog-conventionalcommits to ^10.4.3 ([791f958](https://github.com/pynickle/semantic-release-minecraft/commit/791f9588b24c28d40890ae04137c950972f97f70))
+
 ## [2.5.2](https://github.com/pynickle/semantic-release-minecraft/compare/v2.5.1...v2.5.2) (2026-12-20)
 
 ### 🐛 Bug Fixes
