@@ -44,7 +44,11 @@ CurseForge needs both secrets:
 - [`CURSEFORGE_API_KEY`](https://console.curseforge.com/?#/api-keys) verifies the project and looks up game versions.
 - [`CURSEFORGE_TOKEN`](https://www.curseforge.com/account/api-tokens) uploads files.
 
-[`MODRINTH_TOKEN`](https://modrinth.com/settings/pats) is shown only once. Save it when you create it. Grant the `VERSION_CREATE` scope (and optionally `USER_READ` to enable token preflight verification during `verifyConditions`).
+[`MODRINTH_TOKEN`](https://modrinth.com/settings/pats) is shown only once. Save it when you create it. Required scopes:
+
+- `USER_READ` (*Read user data*): verifies that `MODRINTH_TOKEN` is valid and not expired during `verifyConditions` (before builds and Git tags).
+- `VERSION_CREATE` (*Create versions*): uploads new versions during `publish`.
+- `PROJECT_READ` (*Read projects*, optional): only needed if your Modrinth project is private or draft.
 
 By default, if a platform has a configured `project_id` in `.releaserc.json` but its CI secret(s) are missing, `verifyConditions` will fail fast instead of silently skipping publishing. Set `"skip_missing_token": true` if you intentionally want missing tokens to skip that platform.
 

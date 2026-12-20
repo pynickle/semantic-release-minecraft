@@ -272,30 +272,17 @@ describe('Modrinth client', () => {
     await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
-  test('verifies auth/project and tags, allowing least-privilege VERSION_CREATE-only PATs with a warning', async () => {
-    const warnings: string[] = [];
+  test('verifies auth/project and tags via Modrinth v2 API', async () => {
     axiosGet
-      .mockRejectedValueOnce(
-        new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', undefined, undefined, {
-          status: 401,
-          statusText: 'Unauthorized',
-          headers: {},
-          config: { headers: new AxiosHeaders() },
-          data: {
-            error: 'unauthorized',
-            description: 'Incorrect token scopes: missing USER_READ',
-          },
-        })
-      )
+      .mockResolvedValueOnce({
+        data: { id: 'user-1', username: 'mod-author' },
+      })
       .mockResolvedValueOnce({
         data: { id: 'uWsLN21d', slug: 'better-client-enc', project_type: 'mod' },
       });
 
-    const info = await verifyModrinthAuthAndProject('mr-token', 'uWsLN21d', {
-      warn: (msg) => warnings.push(msg),
-    });
+    const info = await verifyModrinthAuthAndProject('mr-token', 'uWsLN21d');
     expect(info).toEqual({ id: 'uWsLN21d', slug: 'better-client-enc', projectType: 'mod' });
-    expect(warnings.some((w) => w.includes('USER_READ'))).toBe(true);
     expect(axiosGet.mock.calls[0][1]?.headers?.['User-Agent']).toBe(USER_AGENT);
 
     axiosGet
@@ -307,6 +294,53 @@ describe('Modrinth client', () => {
     expect(() => validateModrinthVersionFields(tags, ['99.9'], ['unknown-loader'])).toThrow(
       PluginError
     );
+  });
+
+  test('fails fast with EMODRINTHAUTH on 401 invalid_credentials (invalid token or missing USER_READ) and hints PROJECT_READ on 404 project', async () => {
+    axiosGet
+      .mockRejectedValueOnce(
+        new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', undefined, undefined, {
+          status: 401,
+          statusText: 'Unauthorized',
+          headers: {},
+          config: { headers: new AxiosHeaders() },
+          data: {
+            error: 'invalid_credentials',
+            description: 'Invalid Authentication Credentials',
+            details: ['authenticating API request', 'Invalid Authentication Credentials'],
+          },
+        })
+      )
+      .mockResolvedValueOnce({
+        data: { id: 'uWsLN21d', slug: 'better-client-enc', project_type: 'mod' },
+      });
+
+    await expect(verifyModrinthAuthAndProject('mr-token', 'uWsLN21d')).rejects.toMatchObject({
+      code: 'EMODRINTHAUTH',
+      semanticRelease: true,
+      message: expect.stringMatching(/USER_READ.*VERSION_CREATE/),
+      details: expect.stringContaining('invalid_credentials'),
+    });
+
+    axiosGet
+      .mockResolvedValueOnce({
+        data: { id: 'user-1', username: 'mod-author' },
+      })
+      .mockRejectedValueOnce(
+        new AxiosError('Not Found', 'ERR_BAD_REQUEST', undefined, undefined, {
+          status: 404,
+          statusText: 'Not Found',
+          headers: {},
+          config: { headers: new AxiosHeaders() },
+          data: { error: 'not_found', description: 'Project not found' },
+        })
+      );
+
+    await expect(verifyModrinthAuthAndProject('mr-token', 'private-mod')).rejects.toMatchObject({
+      code: 'EMODRINTHPROJECT',
+      semanticRelease: true,
+      message: expect.stringContaining('PROJECT_READ'),
+    });
   });
 
   test('caches slug resolution and throws PluginError when dependency slug cannot be resolved', async () => {
@@ -388,12 +422,16 @@ describe('Modrinth client', () => {
     expect(axiosPost.mock.calls[0][2]?.headers?.['User-Agent']).toBe(USER_AGENT);
 
     axiosPost.mockRejectedValueOnce(
-      new AxiosError('Forbidden', 'ERR_BAD_REQUEST', undefined, undefined, {
-        status: 403,
-        statusText: 'Forbidden',
+      new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status: 401,
+        statusText: 'Unauthorized',
         headers: {},
         config: { headers: new AxiosHeaders() },
-        data: { error: 'forbidden', description: 'Token lacks VERSION_CREATE scope' },
+        data: {
+          error: 'invalid_credentials',
+          description: 'Invalid Authentication Credentials',
+          details: ['authenticating API request', 'Invalid Authentication Credentials'],
+        },
       })
     );
 
@@ -407,7 +445,8 @@ describe('Modrinth client', () => {
       })
     ).rejects.toMatchObject({
       code: 'EMODRINTHAUTH',
-      details: expect.stringContaining('VERSION_CREATE'),
+      message: expect.stringContaining('VERSION_CREATE'),
+      details: expect.stringContaining('invalid_credentials'),
     });
   });
 });

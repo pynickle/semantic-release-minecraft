@@ -127,17 +127,9 @@ function getModrinthHeaders(token?: string): Record<string, string> {
   return token ? { 'User-Agent': USER_AGENT, Authorization: token } : { 'User-Agent': USER_AGENT };
 }
 
-function isMissingUserReadScopeError(error: unknown): boolean {
-  if (!axios.isAxiosError(error) || !error.response) return false;
-  const status = error.response.status;
-  if (status !== 401 && status !== 403) return false;
-  const detail = formatAxiosErrorDetail(error);
-  return /scope|USER_READ/i.test(detail);
-}
-
 /**
- * Verifies the Modrinth token and checks that the target project exists.
- * Least-privilege PATs without `USER_READ` scope emit a warning instead of failing preflight.
+ * Verifies the Modrinth token (requires `USER_READ` scope on `/v2/user`) and checks
+ * that the target project exists (private/draft projects also require `PROJECT_READ`).
  */
 export async function verifyModrinthAuthAndProject(
   token: string,
@@ -169,22 +161,13 @@ export async function verifyModrinthAuthAndProject(
   ]);
 
   if (userResult.status === 'rejected') {
-    if (isMissingUserReadScopeError(userResult.reason)) {
-      const warnMessage =
-        'Modrinth token lacks USER_READ scope; skipping /v2/user check (VERSION_CREATE will be verified during upload).';
-      if (logger?.warn) {
-        logger.warn(warnMessage);
-      } else {
-        logger?.log?.(warnMessage);
-      }
-    } else {
-      throw classifyHttpError(userResult.reason, {
-        authCode: 'EMODRINTHAUTH',
-        authMessage: 'Modrinth authentication failed. Verify MODRINTH_TOKEN.',
-        fallbackCode: 'EMODRINTHPROJECT',
-        fallbackMessage: 'Failed to reach Modrinth API during token verification.',
-      });
-    }
+    throw classifyHttpError(userResult.reason, {
+      authCode: 'EMODRINTHAUTH',
+      authMessage:
+        'Modrinth authentication failed. Verify that MODRINTH_TOKEN is valid, not expired, and has the USER_READ and VERSION_CREATE scopes.',
+      fallbackCode: 'EMODRINTHPROJECT',
+      fallbackMessage: 'Failed to reach Modrinth API during token verification.',
+    });
   }
 
   if (projectResult.status === 'rejected') {
@@ -192,7 +175,7 @@ export async function verifyModrinthAuthAndProject(
       authCode: 'EMODRINTHAUTH',
       authMessage: `Modrinth token does not have access to project "${projectId}".`,
       notFoundCode: 'EMODRINTHPROJECT',
-      notFoundMessage: `Modrinth project "${projectId}" was not found.`,
+      notFoundMessage: `Modrinth project "${projectId}" was not found (if it is private or draft, ensure MODRINTH_TOKEN also has the PROJECT_READ scope).`,
       fallbackCode: 'EMODRINTHPROJECT',
       fallbackMessage: `Modrinth project "${projectId}" could not be verified.`,
     });
@@ -526,7 +509,7 @@ export async function publishToModrinth(
   } catch (error) {
     throw classifyHttpError(error, {
       authCode: 'EMODRINTHAUTH',
-      authMessage: `Modrinth upload authentication/authorization failed for version "${versionData.version_number}".`,
+      authMessage: `Modrinth upload authentication/authorization failed for version "${versionData.version_number}". Verify that MODRINTH_TOKEN has the VERSION_CREATE scope and upload access to project "${projectId}".`,
       fallbackCode: 'EMODRINTHUPLOAD',
       fallbackMessage: `Failed to publish version "${versionData.version_number}" to Modrinth project ${projectId}.`,
     });
