@@ -1,3 +1,9 @@
+## [2.5.2](https://github.com/pynickle/semantic-release-minecraft/compare/v2.5.1...v2.5.2) (2026-12-20)
+
+### 🐛 Bug Fixes
+
+* **modrinth:** require USER_READ scope for v2 token preflight and clarify auth errors ([361ec62](https://github.com/pynickle/semantic-release-minecraft/commit/361ec62898d111bf6dc5c8f74e20fe3692033db1))
+
 ## [2.5.1](https://github.com/pynickle/semantic-release-minecraft/compare/v2.5.0...v2.5.1) (2026-12-20)
 
 ### 🔧 Miscellaneous Changes
